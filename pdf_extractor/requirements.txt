@@ -1,0 +1,18 @@
+# PDF Parsing
+pdfplumber>=0.10.0      # Text extraction, table detection
+PyMuPDF>=1.23.0         # Fast PDF processing (fitz)
+pdf2image>=1.16.0       # Convert PDF to images for OCR
+
+# OCR
+pytesseract>=0.3.10     # Tesseract OCR wrapper
+pillow>=10.0.0          # Image processing
+
+# Data Processing
+pydantic>=2.0.0         # Schema validation
+python-dateutil>=2.8.0  # Date parsing
+regex>=2023.0.0         # Advanced regex
+
+# Optional: Cloud OCR (higher accuracy)
+# boto3>=1.28.0         # AWS Textract
+# google-cloud-vision   # Google Vision API
+
