@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Step Application Form</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; background: #f5f5f5; }
+        h1 { color: #333; }
+        .step { display: none; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        .step.active { display: block; }
+        .progress { display: flex; margin-bottom: 30px; }
+        .progress-step { flex: 1; text-align: center; padding: 10px; background: #e9ecef; margin: 0 2px; border-radius: 5px; }
+        .progress-step.active { background: #007bff; color: white; }
+        .progress-step.completed { background: #28a745; color: white; }
+        .form-group { margin-bottom: 20px; }
+        label { display: block; margin-bottom: 5px; font-weight: 600; color: #555; }
+        input, select, textarea { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 5px; font-size: 14px; box-sizing: border-box; }
+        input:focus, select:focus, textarea:focus { border-color: #007bff; outline: none; }
+        .btn { padding: 12px 24px; border: none; border-radius: 5px; font-size: 16px; cursor: pointer; margin-right: 10px; }
+        .btn-primary { background: #007bff; color: white; }
+        .btn-secondary { background: #6c757d; color: white; }
+        .btn-success { background: #28a745; color: white; }
+        .btn:hover { opacity: 0.9; }
+        .btn-group { margin-top: 20px; display: flex; justify-content: space-between; }
+        .success-page { text-align: center; padding: 40px; }
+        .success-page h2 { color: #28a745; }
+        .checkmark { font-size: 60px; margin-bottom: 20px; }
+    </style>
+</head>
+<body>
+    <h1>📋 Job Application</h1>
+    
+    <div class="progress">
+        <div class="progress-step active" id="prog1">1. Basic Info</div>
+        <div class="progress-step" id="prog2">2. Qualifications</div>
+        <div class="progress-step" id="prog3">3. Complete</div>
+    </div>
+
+    <!-- Step 1: Basic Information -->
+    <div class="step active" id="step1">
+        <h2>Basic Information</h2>
+        <div class="form-group">
+            <label for="fullName">Full Name *</label>
+            <input type="text" id="fullName" name="full_name" required placeholder="Enter your full name">
+        </div>
+        <div class="form-group">
+            <label for="email">Email Address *</label>
+            <input type="email" id="email" name="email" required placeholder="your.email@example.com">
+        </div>
+        <div class="form-group">
+            <label for="phone">Phone Number *</label>
+            <input type="tel" id="phone" name="phone" required placeholder="+1 (555) 123-4567">
+        </div>
+        <div class="form-group">
+            <label for="linkedin">LinkedIn URL</label>
+            <input type="url" id="linkedin" name="linkedin" placeholder="https://linkedin.com/in/yourprofile">
+        </div>
+        <div class="btn-group">
+            <div></div>
+            <button type="button" class="btn btn-primary" onclick="nextStep(1)">Next →</button>
+        </div>
+    </div>
+
+    <!-- Step 2: Qualifications -->
+    <div class="step" id="step2">
+        <h2>Qualifications</h2>
+        <div class="form-group">
+            <label for="degree">Highest Degree *</label>
+            <select id="degree" name="degree" required>
+                <option value="">Select degree</option>
+                <option value="high_school">High School</option>
+                <option value="bachelors">Bachelor's Degree</option>
+                <option value="masters">Master's Degree</option>
+                <option value="phd">PhD</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label for="university">University/College</label>
+            <input type="text" id="university" name="university" placeholder="Enter your university">
+        </div>
+        <div class="form-group">
+            <label for="experience">Years of Experience *</label>
+            <select id="experience" name="experience" required>
+                <option value="">Select experience</option>
+                <option value="0-1">0-1 years</option>
+                <option value="1-3">1-3 years</option>
+                <option value="3-5">3-5 years</option>
+                <option value="5-10">5-10 years</option>
+                <option value="10+">10+ years</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label for="skills">Key Skills</label>
+            <textarea id="skills" name="skills" rows="3" placeholder="Python, JavaScript, Machine Learning..."></textarea>
+        </div>
+        <div class="btn-group">
+            <button type="button" class="btn btn-secondary" onclick="prevStep(2)">← Back</button>
+            <button type="button" class="btn btn-success" onclick="submitForm()">Submit Application</button>
+        </div>
+    </div>
+
+    <!-- Step 3: Success -->
+    <div class="step" id="step3">
+        <div class="success-page">
+            <div class="checkmark">✅</div>
+            <h2>Application Submitted!</h2>
+            <p>Thank you for applying. We've received your application and will review it shortly.</p>
+            <p><strong>Confirmation #:</strong> <span id="confirmationNum"></span></p>
+        </div>
+    </div>
+
+    <script>
+        function nextStep(current) {
+            document.getElementById('step' + current).classList.remove('active');
+            document.getElementById('step' + (current + 1)).classList.add('active');
+            document.getElementById('prog' + current).classList.remove('active');
+            document.getElementById('prog' + current).classList.add('completed');
+            document.getElementById('prog' + (current + 1)).classList.add('active');
+        }
+        function prevStep(current) {
+            document.getElementById('step' + current).classList.remove('active');
+            document.getElementById('step' + (current - 1)).classList.add('active');
+            document.getElementById('prog' + current).classList.remove('active');
+            document.getElementById('prog' + (current - 1)).classList.remove('completed');
+            document.getElementById('prog' + (current - 1)).classList.add('active');
+        }
+        function submitForm() {
+            const data = {
+                fullName: document.getElementById('fullName').value,
+                email: document.getElementById('email').value,
+                phone: document.getElementById('phone').value,
+                linkedin: document.getElementById('linkedin').value,
+                degree: document.getElementById('degree').value,
+                university: document.getElementById('university').value,
+                experience: document.getElementById('experience').value,
+                skills: document.getElementById('skills').value
+            };
+            console.log('Form submitted:', data);
+            document.getElementById('confirmationNum').textContent = 'APP-' + Date.now();
+            nextStep(2);
+        }
+    </script>
+</body>
+</html>
+

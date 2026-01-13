@@ -77,34 +77,16 @@ async def run_form_filler(url: str):
     task = build_form_fill_task(url, memory_store, user_id)
     logger.info(f"📋 Task:\n{task[:200]}...")
 
-    # Setup browser
-    browser = Browser()
-
-    # Setup LLM - try multiple options
-    llm = None
-    try:
-        # Try browser-use's built-in LLM
-        from browser_use import ChatBrowserUse
-        llm = ChatBrowserUse()
-        logger.info("Using ChatBrowserUse")
-    except Exception:
-        try:
-            # Try Gemini
-            from langchain_google_genai import ChatGoogleGenerativeAI
-            llm = ChatGoogleGenerativeAI(model="gemini-2.0-flash")
-            logger.info("Using Gemini")
-        except Exception:
-            # Fall back to OpenAI
-            from langchain_openai import ChatOpenAI
-            llm = ChatOpenAI(model="gpt-4o-mini")
-            logger.info("Using OpenAI")
+    # Setup LLM using browser-use's native wrapper
+    from browser_use.llm.google.chat import ChatGoogle
+    model = os.getenv("DEFAULT_MODEL", "gemini-2.0-flash")
+    llm = ChatGoogle(model=model)
+    logger.info(f"Using browser-use ChatGoogle with model: {model}")
 
     # Create and run agent
     agent = Agent(
         task=task,
         llm=llm,
-        browser=browser,
-        tools=tools,
     )
 
     logger.info(f"\n🚀 Starting form fill for: {url}")
@@ -116,8 +98,6 @@ async def run_form_filler(url: str):
     except Exception as e:
         logger.error(f"❌ Failed: {e}")
         raise
-    finally:
-        await browser.close()
 
 
 async def main():

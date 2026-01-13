@@ -1,22 +1,45 @@
 """
 FillerAgent - Memory-aware form field filling agent.
 
-This agent:
+Uses llama-index Workflow pattern. This agent:
 - Uses the UserMemoryStore to find relevant user data (per-user vector DB)
 - Determines the best value to fill for a given form field
 - Handles field-specific logic (formatting, validation hints)
 """
 
 import logging
-from typing import TYPE_CHECKING, Optional, Dict, Any, Union
-from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_core.language_models.chat_models import BaseChatModel
+import re
+from typing import TYPE_CHECKING, Optional, Dict, Any, List
+
+from llama_index.core.llms import LLM, ChatMessage, MessageRole
+from llama_index.core.workflow import Context, StartEvent, StopEvent, Workflow, step, Event
+from pydantic import Field
 
 if TYPE_CHECKING:
-    from form_filler_poc.state import FormFillerState
     from form_filler_poc.user_memory import UserMemoryStore
 
 logger = logging.getLogger(__name__)
+
+
+# ============ Events ============
+
+class FillerInputEvent(Event):
+    """Input event to start filler."""
+    field_info: Dict[str, Any] = Field(default_factory=dict)
+
+
+class FillerContextEvent(Event):
+    """Context prepared for LLM call."""
+    messages: List[Dict[str, str]] = Field(default_factory=list)
+    memory_matches: List[Any] = Field(default_factory=list)  # Can be tuples or dicts
+
+
+class FillerResponseEvent(Event):
+    """LLM response received."""
+    response: str = ""
+
+
+# ============ Prompts ============
 
 FILLER_SYSTEM_PROMPT = """You are a form field filling agent with access to user data.
 
@@ -53,9 +76,9 @@ Or if no match:
 """
 
 
-class FillerAgent:
+class FillerAgent(Workflow):
     """
-    Memory-aware agent that determines values for form fields.
+    Memory-aware agent using llama-index Workflow.
 
     Uses semantic search over per-user vector database to find the best value
     for each form field.
@@ -65,44 +88,36 @@ class FillerAgent:
         self,
         memory_store: "UserMemoryStore",
         user_id: str,
-        llm: Optional[BaseChatModel] = None,
+        llm: LLM,
+        timeout: float = 30.0,
+        **kwargs
     ):
-        """
-        Initialize the FillerAgent.
-
-        Args:
-            memory_store: UserMemoryStore instance for per-user data
-            user_id: The user whose data to use for filling
-            llm: LangChain-compatible LLM instance
-        """
+        super().__init__(timeout=timeout, **kwargs)
         self.memory = memory_store
         self.user_id = user_id
         self.llm = llm
-        logger.info(f"FillerAgent initialized for user: {user_id}")
+        logger.info(f"FillerAgent (Workflow) initialized for user: {user_id}")
 
-    async def get_field_value(self, field_info: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Determine the value to fill for a form field.
+    @step
+    async def prepare_context(
+        self, ctx: Context, ev: StartEvent
+    ) -> FillerContextEvent:
+        """Prepare context with memory search."""
+        field_info = ev.get("field_info", {})
 
-        Args:
-            field_info: Dict with field details (label, type, placeholder, etc.)
-
-        Returns:
-            Dict with 'value', 'confidence', 'no_match', and 'reasoning'
-        """
-        # Build search query from field info
+        # Build search query
         search_query = self._build_search_query(field_info)
 
-        # Query memory for relevant data (user-specific)
-        memory_matches = self.memory.query_user_data(
+        # Query memory for relevant data
+        memory_matches = self.memory.query(
             user_id=self.user_id,
-            field_description=search_query,
-            n_results=3
+            query=search_query,
+            k=3
         )
 
         # Get all user data for context
-        all_data = self.memory.get_all_user_data(self.user_id)
-        
+        all_data = self._get_all_user_data()
+
         prompt = FILLER_SYSTEM_PROMPT.format(
             field_label=field_info.get("label", "Unknown"),
             field_type=field_info.get("type", "text"),
@@ -113,24 +128,40 @@ class FillerAgent:
         )
 
         messages = [
-            SystemMessage(content="You are a form field value selector."),
-            HumanMessage(content=prompt),
+            {"role": "system", "content": "You are a form field value selector."},
+            {"role": "user", "content": prompt},
+        ]
+
+        return FillerContextEvent(messages=messages, memory_matches=memory_matches)
+
+    @step
+    async def get_response(
+        self, ctx: Context, ev: FillerContextEvent
+    ) -> FillerResponseEvent:
+        """Get LLM response."""
+        logger.debug("📝 Filler looking up value...")
+
+        chat_messages = [
+            ChatMessage(role=MessageRole(m["role"]), content=m["content"])
+            for m in ev.messages
         ]
 
         try:
-            response = await self.llm.ainvoke(messages)
-            return self._parse_response(response.content)
+            response = await self.llm.achat(chat_messages)
+            return FillerResponseEvent(response=response.message.content)
         except Exception as e:
-            logger.error(f"FillerAgent error: {e}")
-            return {
-                "value": "",
-                "confidence": "low",
-                "no_match": True,
-                "reasoning": f"Error: {e}",
-            }
+            logger.error(f"FillerAgent LLM error: {e}")
+            return FillerResponseEvent(response=f"ERROR: {e}")
+
+    @step
+    async def process_response(
+        self, ctx: Context, ev: FillerResponseEvent
+    ) -> StopEvent:
+        """Parse response and return value."""
+        result = self._parse_response(ev.response)
+        return StopEvent(result=result)
 
     def _build_search_query(self, field_info: Dict[str, Any]) -> str:
-        """Build a search query from field information."""
         parts = []
         if field_info.get("label"):
             parts.append(field_info["label"])
@@ -140,38 +171,53 @@ class FillerAgent:
             parts.append(field_info["placeholder"])
         return " ".join(parts) if parts else "unknown field"
 
+    def _get_all_user_data(self) -> Dict[str, str]:
+        """Get all user data from memory."""
+        results = self.memory.query(self.user_id, "all user information", k=20)
+        data = {}
+        for text, meta in results:
+            if "key" in meta and "value" in meta:
+                data[meta["key"]] = meta["value"]
+        return data
+
     def _format_memory_matches(self, matches: list) -> str:
-        """Format memory search results."""
         if not matches:
             return "No matches found"
-        return "\n".join([f"- {m['field_name']}: {m['value']}" for m in matches])
+        lines = []
+        for text, meta in matches:
+            key = meta.get("key", "unknown")
+            value = meta.get("value", text)
+            lines.append(f"- {key}: {value}")
+        return "\n".join(lines)
 
     def _format_all_data(self, data: Dict[str, str]) -> str:
-        """Format all user data."""
         if not data:
             return "No user data available"
         return "\n".join([f"- {k}: {v}" for k, v in data.items()])
 
     def _parse_response(self, content: str) -> Dict[str, Any]:
-        """Parse the LLM response."""
-        import re
-        result = {"value": "", "confidence": "low", "no_match": False, "reasoning": ""}
-        
+        result = {"value": "", "confidence": "low", "no_match": False, "reasoning": "", "error": None}
+
+        if content.startswith("ERROR:"):
+            result["error"] = content
+            result["no_match"] = True
+            return result
+
         no_match = re.search(r"<no_match>(.*?)</no_match>", content, re.DOTALL)
         if no_match and no_match.group(1).strip().lower() == "true":
             result["no_match"] = True
-        
+
         value_match = re.search(r"<value>(.*?)</value>", content, re.DOTALL)
         if value_match:
             result["value"] = value_match.group(1).strip()
-        
+
         confidence_match = re.search(r"<confidence>(.*?)</confidence>", content, re.DOTALL)
         if confidence_match:
             result["confidence"] = confidence_match.group(1).strip().lower()
-        
+
         reasoning_match = re.search(r"<reasoning>(.*?)</reasoning>", content, re.DOTALL)
         if reasoning_match:
             result["reasoning"] = reasoning_match.group(1).strip()
-        
+
         return result
 

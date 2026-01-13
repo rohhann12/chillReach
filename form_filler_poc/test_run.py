@@ -97,9 +97,16 @@ async def main():
     headless = os.getenv("BROWSER_HEADLESS", "false").lower() == "true"
     browser_profile = BrowserProfile(headless=headless)
 
-    # Initialize Gemini LLM
-    model = os.getenv("DEFAULT_MODEL", "gemini-2.0-flash")
-    llm = ChatGoogle(model=model)
+    # Initialize LLM - try Gemini, fallback to OpenAI
+    try:
+        model = os.getenv("DEFAULT_MODEL", "gemini-2.0-flash")
+        llm = ChatGoogle(model=model)
+        logger.info(f"Using Google model: {model}")
+    except Exception as e:
+        logger.warning(f"Gemini failed: {e}, falling back to OpenAI")
+        from langchain_openai import ChatOpenAI
+        llm = ChatOpenAI(model="gpt-4o-mini")
+        logger.info("Using OpenAI gpt-4o-mini")
 
     # Initialize browser-use agent
     agent = Agent(

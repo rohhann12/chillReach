@@ -1,21 +1,41 @@
 """
 ExecutorAgent - Action execution agent for form filling.
 
-Inspired by Droidrun's ExecutorAgent pattern. This agent:
+Uses llama-index Workflow pattern (like Droidrun). This agent:
 - Takes a subgoal from the ManagerAgent
 - Analyzes the current page state
 - Selects and returns the appropriate browser action
 """
 
 import logging
-from typing import TYPE_CHECKING, Dict, Any
-from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_core.language_models.chat_models import BaseChatModel
+import re
+from typing import Dict, Any, List, Optional
 
-if TYPE_CHECKING:
-    from form_filler_poc.state import FormFillerState
+from llama_index.core.llms import LLM, ChatMessage, MessageRole
+from llama_index.core.workflow import Context, StartEvent, StopEvent, Workflow, step, Event
+from pydantic import Field
 
 logger = logging.getLogger(__name__)
+
+
+# ============ Events ============
+
+class ExecutorInputEvent(Event):
+    """Input event to start executor."""
+    state: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ExecutorContextEvent(Event):
+    """Context prepared for LLM call."""
+    messages: List[Dict[str, str]] = Field(default_factory=list)
+
+
+class ExecutorResponseEvent(Event):
+    """LLM response received."""
+    response: str = ""
+
+
+# ============ Prompts ============
 
 EXECUTOR_SYSTEM_PROMPT = """You are an action execution agent for browser automation.
 
@@ -53,62 +73,68 @@ Respond with exactly ONE action in this format:
 """
 
 
-class ExecutorAgent:
+class ExecutorAgent(Workflow):
     """
-    Action execution agent that selects browser actions.
-    
-    Takes a subgoal from the ManagerAgent and determines the
-    specific browser action needed to achieve it.
+    Action execution agent using llama-index Workflow.
+
+    Steps: prepare_context -> get_response -> process_response
     """
 
-    def __init__(self, llm: BaseChatModel):
-        """
-        Initialize the ExecutorAgent.
-
-        Args:
-            llm: LangChain-compatible chat model (Gemini, OpenAI, etc.)
-        """
+    def __init__(self, llm: LLM, timeout: float = 30.0, **kwargs):
+        super().__init__(timeout=timeout, **kwargs)
         self.llm = llm
-        logger.info("ExecutorAgent initialized")
+        logger.info("ExecutorAgent (Workflow) initialized")
 
-    async def get_action(self, state: "FormFillerState") -> Dict[str, Any]:
-        """
-        Determine the next action based on the current subgoal.
-        
-        Args:
-            state: Current FormFillerState with subgoal set
-            
-        Returns:
-            Dict with 'action', 'selector', 'value', and 'reasoning'
-        """
+    @step
+    async def prepare_context(
+        self, ctx: Context, ev: StartEvent
+    ) -> ExecutorContextEvent:
+        """Prepare context for LLM call."""
+        state = ev.get("state", {})
+
         prompt = EXECUTOR_SYSTEM_PROMPT.format(
-            subgoal=state.current_subgoal,
-            page_url=state.page_url,
-            page_content=state.page_content[:3000] if state.page_content else "Not loaded",
-            form_fields=self._format_form_fields(state.form_fields),
-            recent_actions=self._format_recent_actions(state.get_recent_actions(3)),
+            subgoal=state.get("current_subgoal", ""),
+            page_url=state.get("page_url", ""),
+            page_content=state.get("page_content", "")[:3000] or "Not loaded",
+            form_fields=self._format_form_fields(state.get("form_fields", [])),
+            recent_actions=self._format_recent_actions(state.get("action_history", [])[-3:]),
         )
 
         messages = [
-            SystemMessage(content="You are a browser automation action selector."),
-            HumanMessage(content=prompt),
+            {"role": "system", "content": "You are a browser automation action selector."},
+            {"role": "user", "content": prompt},
+        ]
+
+        return ExecutorContextEvent(messages=messages)
+
+    @step
+    async def get_response(
+        self, ctx: Context, ev: ExecutorContextEvent
+    ) -> ExecutorResponseEvent:
+        """Get LLM response."""
+        logger.debug("⚡ Executor selecting action...")
+
+        chat_messages = [
+            ChatMessage(role=MessageRole(m["role"]), content=m["content"])
+            for m in ev.messages
         ]
 
         try:
-            response = await self.llm.ainvoke(messages)
-            return self._parse_response(response.content)
+            response = await self.llm.achat(chat_messages)
+            return ExecutorResponseEvent(response=response.message.content)
         except Exception as e:
-            logger.error(f"ExecutorAgent error: {e}")
-            return {
-                "action": "wait",
-                "selector": "",
-                "value": "1",
-                "reasoning": f"Error occurred: {e}",
-                "error": str(e),
-            }
+            logger.error(f"ExecutorAgent LLM error: {e}")
+            return ExecutorResponseEvent(response=f"ERROR: {e}")
+
+    @step
+    async def process_response(
+        self, ctx: Context, ev: ExecutorResponseEvent
+    ) -> StopEvent:
+        """Parse response and return action."""
+        result = self._parse_response(ev.response)
+        return StopEvent(result=result)
 
     def _format_form_fields(self, fields: list) -> str:
-        """Format form fields for the prompt."""
         if not fields:
             return "No form fields detected"
         lines = []
@@ -120,36 +146,52 @@ class ExecutorAgent:
         return "\n".join(lines)
 
     def _format_recent_actions(self, actions: list) -> str:
-        """Format recent actions for context."""
+        """Format recent actions for prompt.
+
+        Handles both raw action_history (list of action dicts) and
+        get_recent_actions output (list of {action, success, error} dicts).
+        """
         if not actions:
             return "No recent actions"
         lines = []
         for a in actions:
-            status = "✓" if a.get("success") else "✗"
-            action = a.get("action", {})
-            lines.append(f"{status} {action.get('action', 'unknown')}")
+            if isinstance(a, dict):
+                # Check if this is a wrapped action from get_recent_actions
+                if "action" in a and isinstance(a.get("action"), dict):
+                    status = "✓" if a.get("success") else "✗"
+                    action_dict = a.get("action", {})
+                    lines.append(f"{status} {action_dict.get('action', 'unknown')}")
+                else:
+                    # Raw action dict from action_history
+                    lines.append(f"- {a.get('action', 'unknown')}: {a.get('selector', '')}")
+            else:
+                lines.append(f"- {a}")
         return "\n".join(lines)
 
     def _parse_response(self, content: str) -> Dict[str, Any]:
-        """Parse the LLM response to extract action details."""
-        import re
-        result = {"action": "", "selector": "", "value": "", "reasoning": ""}
-        
+        result = {"action": "", "selector": "", "value": "", "reasoning": "", "error": None}
+
+        if content.startswith("ERROR:"):
+            result["error"] = content
+            result["action"] = "wait"
+            result["value"] = "1"
+            return result
+
         action_match = re.search(r"<action>(.*?)</action>", content, re.DOTALL)
         if action_match:
             result["action"] = action_match.group(1).strip()
-        
+
         selector_match = re.search(r"<selector>(.*?)</selector>", content, re.DOTALL)
         if selector_match:
             result["selector"] = selector_match.group(1).strip()
-        
+
         value_match = re.search(r"<value>(.*?)</value>", content, re.DOTALL)
         if value_match:
             result["value"] = value_match.group(1).strip()
-        
+
         reasoning_match = re.search(r"<reasoning>(.*?)</reasoning>", content, re.DOTALL)
         if reasoning_match:
             result["reasoning"] = reasoning_match.group(1).strip()
-        
+
         return result
 
