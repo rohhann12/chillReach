@@ -1,8 +1,9 @@
-# Form Filler - Docker Compose
+# Form Filler - Docker Compose for EC2 Production
 version: '3.8'
 
 services:
-  form-filler:
+  # API Server - handles job submission and status
+  api:
     build:
       context: .
       dockerfile: Dockerfile
@@ -10,14 +11,44 @@ services:
       - "8001:8001"
     environment:
       - PYTHONUNBUFFERED=1
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - CHROMA_API_KEY=${CHROMA_API_KEY}
+      - CHROMA_TENANT=${CHROMA_TENANT}
+      - CHROMA_DATABASE=${CHROMA_DATABASE}
+      - BROWSER_HEADLESS=true
     volumes:
-      # Persist ChromaDB data
-      - chromadb_data:/app/data/chromadb
+      - app_data:/app/data
+      - logs:/app/data/logs
     restart: unless-stopped
-    # Increase shared memory for Chromium
     shm_size: '2gb'
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Worker - processes form fill jobs from queue
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "form_filler_poc.cli", "run", "--continuous"]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - CHROMA_API_KEY=${CHROMA_API_KEY}
+      - CHROMA_TENANT=${CHROMA_TENANT}
+      - CHROMA_DATABASE=${CHROMA_DATABASE}
+      - BROWSER_HEADLESS=true
+    volumes:
+      - app_data:/app/data
+      - logs:/app/data/logs
+    restart: unless-stopped
+    shm_size: '2gb'
+    depends_on:
+      - api
 
 volumes:
-  chromadb_data:
+  app_data:
+  logs:
 

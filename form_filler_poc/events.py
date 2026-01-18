@@ -57,4 +57,3 @@ class WorkflowCompleteEvent(Event):
     success: bool
     summary: str
     actions_taken: int
-

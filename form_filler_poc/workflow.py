@@ -27,6 +27,7 @@ from form_filler_poc.events import (
 from form_filler_poc.agents.manager_agent import ManagerAgent
 from form_filler_poc.agents.executor_agent import ExecutorAgent
 from form_filler_poc.agents.filler_agent import FillerAgent
+from form_filler_poc.auth_handler import AuthHandler, AuthCredentials
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,8 @@ class FormFillerWorkflow(Workflow):
         user_id: str,
         max_steps: int = 30,
         timeout: float = 300.0,
+        auth_email: Optional[str] = None,
+        auth_password: Optional[str] = None,
         **kwargs,
     ):
         """
@@ -65,6 +68,8 @@ class FormFillerWorkflow(Workflow):
             user_id: ID of the user whose data to use
             max_steps: Maximum number of steps before stopping
             timeout: Workflow timeout in seconds
+            auth_email: Email for sign-in (if authentication required)
+            auth_password: Password for sign-in (optional)
         """
         super().__init__(timeout=timeout, **kwargs)
 
@@ -76,6 +81,13 @@ class FormFillerWorkflow(Workflow):
         # State stored as instance variable (like droidrun)
         self.state: Optional[FormFillerState] = None
         self.step_count: int = 0
+
+        # Initialize auth handler if email provided
+        self.auth_handler: Optional[AuthHandler] = None
+        if auth_email:
+            credentials = AuthCredentials(email=auth_email, password=auth_password)
+            self.auth_handler = AuthHandler(credentials)
+            logger.info(f"🔐 Auth handler initialized for {auth_email}")
 
         # Initialize agents (they are also Workflows)
         self.manager = ManagerAgent(llm=self.llm)
@@ -181,8 +193,12 @@ class FormFillerWorkflow(Workflow):
 
     def _get_user_data_fields(self) -> list:
         """Get list of user data field names from memory."""
-        results = self.memory_store.query(self.user_id, "all user data", k=20)
-        return list(set(meta.get("key", "") for _, meta in results if meta.get("key")))
+        all_data = self.memory_store.get_all_user_data(self.user_id)
+        fields = []
+        for section, section_data in all_data.items():
+            for field_name in section_data.keys():
+                fields.append(f"{section}.{field_name}")
+        return fields
 
     @step
     async def executor_step(self, ctx: Context, ev: ManagerPlanEvent) -> ExecutorActionEvent:
@@ -279,4 +295,3 @@ class FormFillerWorkflow(Workflow):
             "filled_fields": self.state.filled_fields if self.state else [],
             "state": self.state.model_dump() if self.state else {},
         })
-

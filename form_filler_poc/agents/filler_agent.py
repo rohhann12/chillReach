@@ -108,11 +108,15 @@ class FillerAgent(Workflow):
         # Build search query
         search_query = self._build_search_query(field_info)
 
-        # Query memory for relevant data
-        memory_matches = self.memory.query(
+        # Determine section from field context if available
+        section = field_info.get("section")
+
+        # Query memory for relevant data using the new API
+        memory_matches = self.memory.query_user_data(
             user_id=self.user_id,
-            query=search_query,
-            k=3
+            field_description=search_query,
+            section=section,
+            n_results=3
         )
 
         # Get all user data for context
@@ -173,21 +177,34 @@ class FillerAgent(Workflow):
 
     def _get_all_user_data(self) -> Dict[str, str]:
         """Get all user data from memory."""
-        results = self.memory.query(self.user_id, "all user information", k=20)
-        data = {}
-        for text, meta in results:
-            if "key" in meta and "value" in meta:
-                data[meta["key"]] = meta["value"]
-        return data
+        # Use the new API to get all user data organized by section
+        all_data = self.memory.get_all_user_data(self.user_id)
+        # Flatten sections into a single dict
+        flat_data = {}
+        for section, section_data in all_data.items():
+            for key, value in section_data.items():
+                flat_data[f"{section}.{key}"] = value
+        return flat_data
 
     def _format_memory_matches(self, matches: list) -> str:
+        """Format memory matches from the new API format."""
         if not matches:
             return "No matches found"
         lines = []
-        for text, meta in matches:
-            key = meta.get("key", "unknown")
-            value = meta.get("value", text)
-            lines.append(f"- {key}: {value}")
+        # New API returns list of dicts with field_name, value, section, confidence
+        for match in matches:
+            if isinstance(match, dict):
+                field_name = match.get("field_name", "unknown")
+                value = match.get("value", "")
+                section = match.get("section", "")
+                confidence = match.get("confidence", "")
+                lines.append(f"- {section}.{field_name}: {value} ({confidence})")
+            else:
+                # Fallback for old tuple format
+                text, meta = match
+                key = meta.get("key", "unknown")
+                value = meta.get("value", text)
+                lines.append(f"- {key}: {value}")
         return "\n".join(lines)
 
     def _format_all_data(self, data: Dict[str, str]) -> str:
