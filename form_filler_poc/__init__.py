@@ -11,12 +11,12 @@ Architecture:
 - FormFillerWorkflow: Orchestrates the multi-agent system
 """
 
-from form_filler_poc.state import FormFillerState
-from form_filler_poc.memory import MemoryStore
+from form_filler_poc.services.state import FormFillerState
+from form_filler_poc.services.memory import MemoryStore
 from form_filler_poc.agents.manager_agent import ManagerAgent
 from form_filler_poc.agents.executor_agent import ExecutorAgent
 from form_filler_poc.agents.filler_agent import FillerAgent
-from form_filler_poc.workflow import FormFillerWorkflow
+from form_filler_poc.services.workflow import FormFillerWorkflow
 
 __all__ = [
     "FormFillerState",

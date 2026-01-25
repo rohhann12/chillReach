@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 def setup_user_memory():
     """Set up the user memory store with profile data."""
-    from form_filler_poc.user_memory import UserMemoryStore
+    from form_filler_poc.services.user_memory import UserMemoryStore
 
     persist_dir = os.getenv("CHROMA_PERSIST_DIR") or None
     memory_store = UserMemoryStore(persist_directory=persist_dir)
@@ -65,7 +65,7 @@ def setup_user_memory():
 async def run_form_filler(url: str):
     """Run the form filler on a given URL."""
     from browser_use import Agent, Browser
-    from form_filler_poc.browser_tools import create_form_filler_tools, build_form_fill_task
+    from form_filler_poc.services.browser_tools import create_form_filler_tools, build_form_fill_task
 
     # Setup memory
     memory_store, user_id = setup_user_memory()

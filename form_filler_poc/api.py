@@ -1,10 +1,17 @@
 """
 Form Filler API - REST endpoints for browser-based form filling.
 
+Authentication:
+- Supports both Bearer tokens (Authorization header) and HTTP-only cookies
+- Middleware automatically checks for auth_token in cookies
+- All authenticated endpoints work with either method
+
 Endpoints:
 Auth:
-- POST /auth/signup - Create new user account
-- POST /auth/login - Login and get token
+- POST /auth/signup - Create new user account (sets auth cookie)
+- POST /auth/login - Login and get token (sets auth cookie)
+- POST /auth/logout - Logout and clear auth cookie
+- GET /auth/me - Get current user info
 
 Profile:
 - POST /users/{user_id}/profile - Submit user data and trigger vectorization
@@ -14,6 +21,14 @@ Form Filling:
 - POST /fill-form - Submit form filling job (async)
 - GET /jobs/{job_id} - Check job status
 - GET /jobs - List all jobs
+
+Jobs Data (optional auth via cookie or Bearer token):
+- GET /api/jobs - Get jobs with pagination and filtering
+- GET /api/jobs/{job_id} - Get specific job by ID
+
+User Selected Jobs (requires auth):
+- POST /api/users/selected-jobs - Save selected jobs for user (requires auth)
+- GET /api/users/selected-jobs - Get user's selected jobs (requires auth)
 
 Run: uvicorn form_filler_poc.api:app --port 8001
 """
@@ -32,10 +47,11 @@ from datetime import datetime, timedelta
 from enum import Enum
 from contextlib import contextmanager
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, EmailStr
+from starlette.middleware.base import BaseHTTPMiddleware
 from dotenv import load_dotenv
 
 # Load environment
@@ -51,9 +67,34 @@ app = FastAPI(
     version="0.2.0",
 )
 
+
+# ============ Cookie Auth Middleware ============
+
+class CookieAuthMiddleware(BaseHTTPMiddleware):
+    """
+    Middleware to check for auth_token in cookies and add it to request state.
+    This allows endpoints to authenticate users via cookies instead of just Bearer tokens.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        # Check if auth_token exists in cookies
+        auth_token = request.cookies.get("auth_token")
+
+        if auth_token:
+            # Store token in request state for use by dependencies
+            request.state.cookie_auth_token = auth_token
+            logger.debug(f"Found auth_token in cookie for {request.url.path}")
+
+        response = await call_next(request)
+        return response
+
+
+app.add_middleware(CookieAuthMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
+    allow_credentials=True,  # Allow cookies
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -105,9 +146,9 @@ def init_db():
                 FOREIGN KEY (user_id) REFERENCES users(user_id)
             )
         """)
-        # Jobs table (use existing from job_tracker or create here)
+        # Form filling jobs table (renamed to avoid conflict with job listings table)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS jobs (
+            CREATE TABLE IF NOT EXISTS form_filling_jobs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 job_id TEXT UNIQUE NOT NULL,
                 user_id TEXT NOT NULL,
@@ -128,27 +169,10 @@ def init_db():
             )
         """)
 
-        # Migrate existing jobs table if needed (add new columns)
-        try:
-            conn.execute("ALTER TABLE jobs ADD COLUMN company TEXT")
-        except sqlite3.OperationalError:
-            pass  # Column already exists
-        try:
-            conn.execute("ALTER TABLE jobs ADD COLUMN job_title TEXT")
-        except sqlite3.OperationalError:
-            pass
-        try:
-            conn.execute("ALTER TABLE jobs ADD COLUMN batch_id TEXT")
-        except sqlite3.OperationalError:
-            pass
-
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tokens_token ON auth_tokens(token)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id)")
-        try:
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_batch ON jobs(batch_id)")
-        except sqlite3.OperationalError:
-            pass
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_form_filling_jobs_user ON form_filling_jobs(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_form_filling_jobs_batch ON form_filling_jobs(batch_id)")
         conn.commit()
     logger.info(f"Database initialized: {DB_PATH}")
 
@@ -281,13 +305,26 @@ def generate_token() -> str:
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ) -> Dict[str, Any]:
-    """Dependency to get current authenticated user."""
-    if not credentials:
-        raise HTTPException(status_code=401, detail="Not authenticated")
+    """
+    Dependency to get current authenticated user.
+    Checks for auth token in:
+    1. Authorization header (Bearer token)
+    2. Cookie (auth_token)
+    """
+    token = None
 
-    token = credentials.credentials
+    # First, try to get token from Authorization header
+    if credentials:
+        token = credentials.credentials
+    # If not in header, check cookie (set by middleware)
+    elif hasattr(request.state, "cookie_auth_token"):
+        token = request.state.cookie_auth_token
+
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
 
     with get_db() as conn:
         row = conn.execute(
@@ -312,7 +349,7 @@ _memory_store = None
 def get_memory_store():
     global _memory_store
     if _memory_store is None:
-        from form_filler_poc.user_memory import UserMemoryStore
+        from form_filler_poc.services.user_memory import UserMemoryStore
         _memory_store = UserMemoryStore(persist_directory="./data/chromadb")
     return _memory_store
 
@@ -325,10 +362,14 @@ async def health():
 # ============ Auth Endpoints ============
 
 @app.post("/auth/signup", response_model=AuthResponse)
-async def signup(request: SignupRequest):
-    """Create a new user account."""
+async def signup(request: SignupRequest, response: Response):
+    """Create a new user account and optionally set auth cookie."""
+    logger.info(f"[signup] Signup request received for email: {request.email}")
+
     user_id = str(uuid.uuid4())
     password_hash = hash_password(request.password)
+
+    logger.info(f"[signup] Generated user_id: {user_id}")
 
     with get_db() as conn:
         # Check if email already exists
@@ -337,6 +378,7 @@ async def signup(request: SignupRequest):
         ).fetchone()
 
         if existing:
+            logger.warning(f"[signup] Email already registered: {request.email}")
             raise HTTPException(status_code=400, detail="Email already registered")
 
         # Create user
@@ -345,6 +387,7 @@ async def signup(request: SignupRequest):
                VALUES (?, ?, ?, ?)""",
             (user_id, request.email, password_hash, request.full_name)
         )
+        logger.info(f"[signup] User created in database: {request.email}")
 
         # Generate token
         token = generate_token()
@@ -356,8 +399,21 @@ async def signup(request: SignupRequest):
             (user_id, token, expires_at.isoformat())
         )
         conn.commit()
+        logger.info(f"[signup] Auth token generated for user: {user_id}")
 
-    logger.info(f"User signed up: {request.email} -> {user_id}")
+    logger.info(f"[signup] ✓ User signed up successfully: {request.email} -> {user_id}")
+    logger.info(f"[signup] Token: {token[:20]}... (expires: {expires_at})")
+
+    # Set auth token as HTTP-only cookie
+    response.set_cookie(
+        key="auth_token",
+        value=token,
+        httponly=True,
+        max_age=7 * 24 * 60 * 60,  # 7 days in seconds
+        samesite="lax",
+        secure=False  # Set to True in production with HTTPS
+    )
+    logger.info(f"[signup] Cookie set for user: {user_id}")
 
     return AuthResponse(
         user_id=user_id,
@@ -368,18 +424,26 @@ async def signup(request: SignupRequest):
 
 
 @app.post("/auth/login", response_model=AuthResponse)
-async def login(request: LoginRequest):
-    """Login and get auth token."""
+async def login(request: LoginRequest, response: Response):
+    """Login and get auth token with cookie."""
+    logger.info(f"[login] Login request received for email: {request.email}")
+
     with get_db() as conn:
         row = conn.execute(
             "SELECT user_id, email, password_hash FROM users WHERE email = ?",
             (request.email,)
         ).fetchone()
 
-        if not row or not verify_password(request.password, row["password_hash"]):
+        if not row:
+            logger.warning(f"[login] User not found: {request.email}")
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+
+        if not verify_password(request.password, row["password_hash"]):
+            logger.warning(f"[login] Invalid password for user: {request.email}")
             raise HTTPException(status_code=401, detail="Invalid email or password")
 
         user_id = row["user_id"]
+        logger.info(f"[login] User authenticated: {request.email} -> {user_id}")
 
         # Generate new token
         token = generate_token()
@@ -390,6 +454,7 @@ async def login(request: LoginRequest):
                VALUES (?, ?, ?)""",
             (user_id, token, expires_at.isoformat())
         )
+        logger.info(f"[login] New auth token generated for user: {user_id}")
 
         # Update last login
         conn.execute(
@@ -397,8 +462,21 @@ async def login(request: LoginRequest):
             (datetime.utcnow().isoformat(), user_id)
         )
         conn.commit()
+        logger.info(f"[login] Last login updated for user: {user_id}")
 
-    logger.info(f"User logged in: {request.email}")
+    logger.info(f"[login] ✓ User logged in successfully: {request.email}")
+    logger.info(f"[login] Token: {token[:20]}... (expires: {expires_at})")
+
+    # Set auth token as HTTP-only cookie
+    response.set_cookie(
+        key="auth_token",
+        value=token,
+        httponly=True,
+        max_age=7 * 24 * 60 * 60,  # 7 days in seconds
+        samesite="lax",
+        secure=False  # Set to True in production with HTTPS
+    )
+    logger.info(f"[login] Cookie set for user: {user_id}")
 
     return AuthResponse(
         user_id=user_id,
@@ -412,6 +490,19 @@ async def login(request: LoginRequest):
 async def get_current_user_info(user: Dict = Depends(get_current_user)):
     """Get current user info."""
     return user
+
+
+@app.post("/auth/logout")
+async def logout(response: Response, user: Dict = Depends(get_current_user)):
+    """Logout user and clear auth cookie."""
+    user_id = user["user_id"]
+
+    # Clear the auth cookie
+    response.delete_cookie(key="auth_token")
+
+    logger.info(f"User logged out: {user_id}")
+
+    return {"success": True, "message": "Logged out successfully"}
 
 
 # ============ Profile Endpoints ============
@@ -468,6 +559,114 @@ async def get_profile(user: Dict = Depends(get_current_user)):
     if not all_data or all(not v for v in all_data.values()):
         raise HTTPException(status_code=404, detail="No profile data found")
 
+
+
+@app.post("/api/users/details")
+async def save_user_details(
+    request: Request,
+    user: Dict = Depends(get_current_user)
+):
+    """
+    Save user details and vectorize them in ChromaDB.
+
+    Accepts raw JSON object as userDetails without strict validation.
+    All data is vectorized for semantic search during form filling.
+    """
+    user_id = user["user_id"]
+    user_email = user.get("email", "unknown")
+
+    logger.info(f"[save_user_details] Endpoint called by user: {user_id} ({user_email})")
+
+    try:
+        # Get raw JSON body
+        body = await request.json()
+        logger.info(f"[save_user_details] Received request body with keys: {list(body.keys())}")
+
+        # Extract userDetails from body
+        user_details = body.get("userDetails", {})
+
+        if not user_details:
+            logger.warning(f"[save_user_details] No userDetails found in request body for user {user_id}")
+            raise HTTPException(status_code=400, detail="userDetails is required in request body")
+
+        # Log the structure of incoming data
+        logger.info(f"[save_user_details] userDetails structure for user {user_id}:")
+        logger.info(f"  - Top-level keys: {list(user_details.keys())}")
+
+        # Count total fields
+        total_fields = 0
+        for key, value in user_details.items():
+            if isinstance(value, dict):
+                field_count = len(value)
+                total_fields += field_count
+                logger.info(f"  - Section '{key}': {field_count} fields")
+            elif isinstance(value, list):
+                total_fields += len(value)
+                logger.info(f"  - Section '{key}': {len(value)} items (list)")
+            else:
+                total_fields += 1
+                logger.info(f"  - Field '{key}': {type(value).__name__}")
+
+        logger.info(f"[save_user_details] Total fields to vectorize: {total_fields}")
+
+        # Get memory store
+        logger.info(f"[save_user_details] Getting ChromaDB memory store...")
+        memory = get_memory_store()
+        logger.info(f"[save_user_details] Memory store retrieved successfully")
+
+        # Vectorize the data in ChromaDB
+        logger.info(f"[save_user_details] Starting vectorization for user {user_id}...")
+
+        try:
+            # Use add_sectioned_profile to handle the data intelligently
+            memory.add_sectioned_profile(user_id, user_details)
+            logger.info(f"[save_user_details] ✓ Vectorization completed successfully for user {user_id}")
+        except Exception as vectorize_error:
+            logger.error(f"[save_user_details] ✗ Vectorization failed for user {user_id}: {str(vectorize_error)}")
+            logger.error(f"[save_user_details] Error type: {type(vectorize_error).__name__}")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to vectorize user details: {str(vectorize_error)}"
+            )
+
+        # Get sections that were stored
+        sections_stored = list(user_details.keys())
+        logger.info(f"[save_user_details] Sections stored in ChromaDB: {sections_stored}")
+
+        # Verify data was stored
+        try:
+            stored_data = memory.get_all_user_data(user_id)
+            stored_sections = list(stored_data.keys())
+            logger.info(f"[save_user_details] Verification - Sections in ChromaDB: {stored_sections}")
+            logger.info(f"[save_user_details] Verification - Total fields in ChromaDB: {sum(len(v) for v in stored_data.values())}")
+        except Exception as verify_error:
+            logger.warning(f"[save_user_details] Could not verify stored data: {str(verify_error)}")
+
+        response_data = {
+            "success": True,
+            "user_id": user_id,
+            "sections_stored": sections_stored,
+            "total_fields": total_fields,
+            "message": "User details vectorized successfully in ChromaDB"
+        }
+
+        logger.info(f"[save_user_details] ✓ Request completed successfully for user {user_id}")
+        logger.info(f"[save_user_details] Response: {response_data}")
+
+        return response_data
+
+    except HTTPException:
+        # Re-raise HTTP exceptions
+        raise
+    except Exception as e:
+        logger.error(f"[save_user_details] ✗ Unexpected error for user {user_id}: {str(e)}")
+        logger.error(f"[save_user_details] Error type: {type(e).__name__}")
+        logger.exception(f"[save_user_details] Full traceback:")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Internal server error: {str(e)}"
+        )
+
     return {
         "user_id": user_id,
         "profile": all_data,
@@ -504,7 +703,7 @@ async def submit_form_fill(
     # Store job in SQLite
     with get_db() as conn:
         conn.execute(
-            """INSERT INTO jobs (job_id, user_id, form_url, status)
+            """INSERT INTO form_filling_jobs (job_id, user_id, form_url, status)
                VALUES (?, ?, ?, ?)""",
             (job_id, user_id, request.url, JobStatus.PENDING.value)
         )
@@ -559,7 +758,7 @@ async def submit_batch_apply(
             job_ids.append(job_id)
 
             conn.execute(
-                """INSERT INTO jobs (job_id, user_id, form_url, company, job_title, batch_id, status, metadata)
+                """INSERT INTO form_filling_jobs (job_id, user_id, form_url, company, job_title, batch_id, status, metadata)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     job_id,
@@ -663,7 +862,7 @@ async def get_job_status(job_id: str, user: Dict = Depends(get_current_user)):
 
     with get_db() as conn:
         row = conn.execute(
-            "SELECT * FROM jobs WHERE job_id = ? AND user_id = ?",
+            "SELECT * FROM form_filling_jobs WHERE job_id = ? AND user_id = ?",
             (job_id, user_id)
         ).fetchone()
 
@@ -736,13 +935,13 @@ async def run_form_fill_job(job_id: str, user_id: str, request: FormFillRequest)
     # Update status to running
     with get_db() as conn:
         conn.execute(
-            "UPDATE jobs SET status = ?, started_at = ? WHERE job_id = ?",
+            "UPDATE form_filling_jobs SET status = ?, started_at = ? WHERE job_id = ?",
             (JobStatus.RUNNING.value, datetime.utcnow().isoformat(), job_id)
         )
         conn.commit()
 
     try:
-        from form_filler_poc.integrated_form_filler import IntegratedFormFiller
+        from form_filler_poc.services.integrated_form_filler import IntegratedFormFiller
 
         # Create filler
         filler = IntegratedFormFiller(user_id=user_id)
@@ -765,7 +964,7 @@ async def run_form_fill_job(job_id: str, user_id: str, request: FormFillRequest)
         # Update job
         with get_db() as conn:
             conn.execute(
-                """UPDATE jobs SET
+                """UPDATE form_filling_jobs SET
                    status = ?,
                    completed_at = ?,
                    confirmation_detected = ?,
@@ -791,7 +990,7 @@ async def run_form_fill_job(job_id: str, user_id: str, request: FormFillRequest)
         logger.exception(f"Job {job_id} failed: {e}")
         with get_db() as conn:
             conn.execute(
-                """UPDATE jobs SET
+                """UPDATE form_filling_jobs SET
                    status = ?,
                    completed_at = ?,
                    error_message = ?
@@ -818,7 +1017,7 @@ async def run_batch_jobs(
 
     Runs each job one at a time using browser-use in headless mode.
     """
-    from form_filler_poc.integrated_form_filler import IntegratedFormFiller
+    from form_filler_poc.services.integrated_form_filler import IntegratedFormFiller
 
     logger.info(f"Starting batch {batch_id}: {len(job_ids)} jobs")
 
@@ -826,7 +1025,7 @@ async def run_batch_jobs(
         # Get job details from DB
         with get_db() as conn:
             row = conn.execute(
-                "SELECT form_url, metadata FROM jobs WHERE job_id = ?",
+                "SELECT form_url, metadata FROM form_filling_jobs WHERE job_id = ?",
                 (job_id,)
             ).fetchone()
 
@@ -841,7 +1040,7 @@ async def run_batch_jobs(
         # Update status to running
         with get_db() as conn:
             conn.execute(
-                "UPDATE jobs SET status = ?, started_at = ? WHERE job_id = ?",
+                "UPDATE form_filling_jobs SET status = ?, started_at = ? WHERE job_id = ?",
                 (JobStatus.RUNNING.value, datetime.utcnow().isoformat(), job_id)
             )
             conn.commit()
@@ -870,7 +1069,7 @@ async def run_batch_jobs(
             # Update job
             with get_db() as conn:
                 conn.execute(
-                    """UPDATE jobs SET
+                    """UPDATE form_filling_jobs SET
                        status = ?,
                        completed_at = ?,
                        confirmation_detected = ?,
@@ -896,7 +1095,7 @@ async def run_batch_jobs(
             logger.exception(f"Batch {batch_id}: Job {job_id} failed - {e}")
             with get_db() as conn:
                 conn.execute(
-                    """UPDATE jobs SET
+                    """UPDATE form_filling_jobs SET
                        status = ?,
                        completed_at = ?,
                        error_message = ?
@@ -914,6 +1113,333 @@ async def run_batch_jobs(
         await asyncio.sleep(2)
 
     logger.info(f"Batch {batch_id} completed: {len(job_ids)} jobs processed")
+
+
+# ============ Jobs Data Endpoints ============
+
+class JobData(BaseModel):
+    """Job listing data model."""
+    id: str
+    applicantsCount: Optional[int] = None
+    applyUrl: Optional[str] = None
+    benefits_0: Optional[str] = None
+    companyAddress_addressCountry: Optional[str] = None
+    companyAddress_addressLocality: Optional[str] = None
+    companyAddress_addressRegion: Optional[str] = None
+    companyAddress_postalCode: Optional[str] = None
+    companyAddress_streetAddress: Optional[str] = None
+    companyAddress_type: Optional[str] = None
+    companyDescription: Optional[str] = None
+    companyEmployeesCount: Optional[str] = None
+    companyLinkedinUrl: Optional[str] = None
+    companyLogo: Optional[str] = None
+    companyName: Optional[str] = None
+    companySlogan: Optional[str] = None
+    companyWebsite: Optional[str] = None
+    descriptionHtml: Optional[str] = None
+    descriptionText: Optional[str] = None
+    employmentType: Optional[str] = None
+    inputUrl: Optional[str] = None
+    link: Optional[str] = None
+    industries: Optional[str] = None
+    jobFunction: Optional[str] = None
+    location: Optional[str] = None
+    postedAt: Optional[str] = None
+    refId: Optional[str] = None
+    seniorityLevel: Optional[str] = None
+    title: Optional[str] = None
+    trackingId: Optional[str] = None
+    salary: Optional[str] = None
+    salaryInfo_0: Optional[str] = None
+    salaryInfo_1: Optional[str] = None
+    jobPosterName: Optional[str] = None
+    jobPosterPhoto: Optional[str] = None
+    jobPosterProfileUrl: Optional[str] = None
+    jobPosterTitle: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class JobsListResponse(BaseModel):
+    """Response model for jobs list."""
+    total: int
+    page: int
+    page_size: int
+    jobs: List[JobData]
+
+
+async def get_current_user_optional(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+) -> Optional[Dict[str, Any]]:
+    """
+    Optional authentication dependency - returns user if authenticated, None otherwise.
+    Checks for auth token in:
+    1. Authorization header (Bearer token)
+    2. Cookie (auth_token)
+    """
+    token = None
+
+    # First, try to get token from Authorization header
+    if credentials:
+        token = credentials.credentials
+    # If not in header, check cookie (set by middleware)
+    elif hasattr(request.state, "cookie_auth_token"):
+        token = request.state.cookie_auth_token
+
+    if not token:
+        return None
+
+    with get_db() as conn:
+        row = conn.execute(
+            """SELECT u.user_id, u.email, u.full_name
+               FROM auth_tokens t
+               JOIN users u ON t.user_id = u.user_id
+               WHERE t.token = ? AND t.expires_at > datetime('now')""",
+            (token,)
+        ).fetchone()
+
+    if not row:
+        return None
+
+    return dict(row)
+
+
+@app.get("/api/jobs", response_model=JobsListResponse)
+async def get_jobs(
+    page: int = 1,
+    page_size: int = 20,
+    company: Optional[str] = None,
+    location: Optional[str] = None,
+    employment_type: Optional[str] = None,
+    title: Optional[str] = None,
+    user: Optional[Dict] = Depends(get_current_user_optional)
+):
+    """
+    Get jobs from the database with pagination and filtering.
+
+    Authentication is optional - works with or without login.
+    When authenticated (via Bearer token or cookie), user info is available.
+
+    Args:
+        page: Page number (default: 1)
+        page_size: Number of jobs per page (default: 20, max: 100)
+        company: Filter by company name (partial match)
+        location: Filter by location (partial match)
+        employment_type: Filter by employment type
+        title: Filter by job title (partial match)
+        user: Optional authenticated user (from token or cookie)
+
+    Returns:
+        JobsListResponse with paginated jobs data
+    """
+    # Log if user is authenticated
+    if user:
+        logger.info(f"Jobs fetched by authenticated user: {user['email']}")
+    else:
+        logger.info("Jobs fetched by anonymous user")
+    # Validate pagination
+    if page < 1:
+        raise HTTPException(status_code=400, detail="Page must be >= 1")
+    if page_size < 1 or page_size > 100:
+        raise HTTPException(status_code=400, detail="Page size must be between 1 and 100")
+
+    offset = (page - 1) * page_size
+
+    # Build query with filters
+    where_clauses = []
+    params = []
+
+    if company:
+        where_clauses.append("companyName LIKE ?")
+        params.append(f"%{company}%")
+
+    if location:
+        where_clauses.append("location LIKE ?")
+        params.append(f"%{location}%")
+
+    if employment_type:
+        where_clauses.append("employmentType = ?")
+        params.append(employment_type)
+
+    if title:
+        where_clauses.append("title LIKE ?")
+        params.append(f"%{title}%")
+
+    where_sql = " AND ".join(where_clauses) if where_clauses else "1=1"
+
+    with get_db() as conn:
+        # Get total count
+        count_query = f"SELECT COUNT(*) FROM jobs WHERE {where_sql}"
+        cursor = conn.execute(count_query, params)
+        total = cursor.fetchone()[0]
+
+        # Get paginated jobs
+        jobs_query = f"""
+            SELECT * FROM jobs
+            WHERE {where_sql}
+            ORDER BY created_at DESC
+            LIMIT ? OFFSET ?
+        """
+        cursor = conn.execute(jobs_query, params + [page_size, offset])
+        rows = cursor.fetchall()
+
+        jobs = [dict(row) for row in rows]
+
+    return JobsListResponse(
+        total=total,
+        page=page,
+        page_size=page_size,
+        jobs=jobs
+    )
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobData)
+async def get_job_by_id(
+    job_id: str,
+    user: Optional[Dict] = Depends(get_current_user_optional)
+):
+    """
+    Get a specific job by ID.
+
+    Authentication is optional - works with or without login.
+    When authenticated (via Bearer token or cookie), user info is available.
+
+    Args:
+        job_id: The job ID
+        user: Optional authenticated user (from token or cookie)
+
+    Returns:
+        JobData for the requested job
+    """
+    # Log if user is authenticated
+    if user:
+        logger.info(f"Job {job_id} fetched by authenticated user: {user['email']}")
+    else:
+        logger.info(f"Job {job_id} fetched by anonymous user")
+    with get_db() as conn:
+        cursor = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+        row = cursor.fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+
+        return dict(row)
+
+
+# ============ User Selected Jobs Endpoints ============
+
+class SaveSelectedJobsRequest(BaseModel):
+    """Request model for saving selected jobs."""
+    job_ids: List[str] = Field(..., description="List of job IDs to save")
+    session_id: str = Field(..., description="Session ID for this selection")
+
+
+class SaveSelectedJobsResponse(BaseModel):
+    """Response model for saving selected jobs."""
+    success: bool
+    saved_count: int
+    skipped_count: int
+    message: str
+
+
+@app.post("/api/users/selected-jobs", response_model=SaveSelectedJobsResponse)
+async def save_selected_jobs(
+    request: SaveSelectedJobsRequest,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Save selected jobs for a user in a session.
+
+    Args:
+        request: Contains job_ids and session_id
+        user: Authenticated user from token
+
+    Returns:
+        SaveSelectedJobsResponse with count of saved/skipped jobs
+    """
+    user_id = user["user_id"]
+    saved_count = 0
+    skipped_count = 0
+
+    with get_db() as conn:
+        for job_id in request.job_ids:
+            try:
+                # Insert or ignore if already exists
+                conn.execute(
+                    """INSERT OR IGNORE INTO user_selected_jobs
+                       (user_id, job_id, session_id)
+                       VALUES (?, ?, ?)""",
+                    (user_id, job_id, request.session_id)
+                )
+
+                # Check if row was inserted
+                if conn.total_changes > 0:
+                    saved_count += 1
+                else:
+                    skipped_count += 1
+
+            except Exception as e:
+                logger.error(f"Error saving job {job_id} for user {user_id}: {e}")
+                skipped_count += 1
+
+        conn.commit()
+
+    return SaveSelectedJobsResponse(
+        success=True,
+        saved_count=saved_count,
+        skipped_count=skipped_count,
+        message=f"Saved {saved_count} jobs, skipped {skipped_count} (already selected or invalid)"
+    )
+
+
+@app.get("/api/users/selected-jobs")
+async def get_selected_jobs(
+    session_id: Optional[str] = None,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get selected jobs for a user, optionally filtered by session.
+
+    Args:
+        session_id: Optional session ID to filter by
+        user: Authenticated user from token
+
+    Returns:
+        List of selected jobs with details
+    """
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        if session_id:
+            # Get jobs for specific session
+            query = """
+                SELECT usj.*, j.*
+                FROM user_selected_jobs usj
+                JOIN jobs j ON usj.job_id = j.id
+                WHERE usj.user_id = ? AND usj.session_id = ?
+                ORDER BY usj.selected_at DESC
+            """
+            cursor = conn.execute(query, (user_id, session_id))
+        else:
+            # Get all selected jobs for user
+            query = """
+                SELECT usj.*, j.*
+                FROM user_selected_jobs usj
+                JOIN jobs j ON usj.job_id = j.id
+                WHERE usj.user_id = ?
+                ORDER BY usj.selected_at DESC
+            """
+            cursor = conn.execute(query, (user_id,))
+
+        rows = cursor.fetchall()
+        jobs = [dict(row) for row in rows]
+
+    return {
+        "total": len(jobs),
+        "session_id": session_id,
+        "jobs": jobs
+    }
 
 
 # ============ CLI Entry Point ============

@@ -16,7 +16,7 @@ from llama_index.core.workflow import Context, StartEvent, StopEvent, Workflow, 
 from pydantic import Field
 
 if TYPE_CHECKING:
-    from form_filler_poc.user_memory import UserMemoryStore
+	from form_filler_poc.services.user_memory import UserMemoryStore
 
 logger = logging.getLogger(__name__)
 

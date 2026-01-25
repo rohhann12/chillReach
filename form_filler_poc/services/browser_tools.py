@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Dict, Any
 from browser_use import Tools, ActionResult, Browser
 
 if TYPE_CHECKING:
-    from form_filler_poc.user_memory import UserMemoryStore
+	from .user_memory import UserMemoryStore
 
 logger = logging.getLogger(__name__)
 

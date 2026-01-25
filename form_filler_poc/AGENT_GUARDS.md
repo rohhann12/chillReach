@@ -145,3 +145,72 @@ For Rohan Sharma (Indian student at Thapar University):
 | Same page stuck | 5 | Force click Next/Continue |
 | Validation error | 3 | Move to next section |
 
+## Navigation Guards (CRITICAL)
+
+### Never Click Back Button
+- **Problem**: Agent was clicking "Back" button causing form to lose progress
+- **Solution**:
+  - ⛔ NEVER click "Back" button - this is FORBIDDEN
+  - ⛔ Pretend the Back button doesn't exist
+  - ✅ ONLY click "Save and Continue", "Next", "Continue", or "Submit"
+  - Always move FORWARD, never backward
+
+### When to Call done() - Strict Rules
+- **Problem**: Agent was calling done() prematurely before form was submitted
+- **Solution**:
+  - ⛔ DO NOT call done() until you see ACTUAL confirmation text on the page
+  - ⛔ DO NOT call done() if you're still on a form page with input fields
+  - ✅ ONLY call done() when you see:
+    * "Thank you for applying"
+    * "Application submitted"
+    * "Your application has been received"
+    * A confirmation number or reference ID
+  - If unsure, keep trying to submit
+
+## Location Field Handling (CRITICAL)
+
+### Job Location vs User Address
+- **Problem**: Agent was confusing job location with user's home address
+- **Solution**:
+  - For work experience "Location" field: Use the JOB location from posting
+    * If job is in "Toronto, Canada" → Location = "Toronto"
+    * If job is in "New York, USA" → Location = "New York"
+  - For user address fields (My Information page):
+    * Address Line 1: "Thapar University Campus"
+    * City: "Patiala"
+    * State/Province: "Punjab"
+    * Postal Code: "147004"
+    * Country: "India"
+  - DO NOT mix up job location with user home address
+
+## Terms & Agreements Handling (CRITICAL)
+
+### Just Accept Everything
+- **Problem**: Agent was failing on NDA/agreement dropdowns
+- **Solution**:
+  - ✅ ALWAYS click "I Agree", "I Accept", "Yes" for any terms/conditions
+  - ✅ DO NOT read the terms - just accept them immediately
+  - ✅ For NDA: Select "I have read and agree" or "I Agree"
+  - ✅ For Arbitration Agreement: Select "I have read and agree"
+  - ✅ For Privacy Policy: Check the checkbox or select "I Agree"
+  - JavaScript for agreements:
+    ```javascript
+    [...document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('agree')).click()
+    // Or just select first option:
+    [...document.querySelectorAll('[role=option]')][0].click()
+    ```
+  - If "I Agree" fails, just click the FIRST option in the dropdown
+  - NEVER spend more than 2 attempts on any agreement field
+
+## Date Field Handling (Enhanced)
+
+### Direct Input - No Calendar Picker
+- **Problem**: Calendar picker popups are unreliable
+- **Solution**:
+  - DO NOT use calendar picker or date picker icons
+  - TYPE directly into the text input fields
+  - Look for separate MM and YYYY input boxes
+  - Format: "08" for month (August), "2025" for year
+  - If date picker popup appears, CLOSE IT and type manually
+  - For "From" dates: use start dates from work experience
+  - For "To" dates: use end dates, or check "I currently work here"

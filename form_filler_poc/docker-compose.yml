@@ -32,7 +32,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    command: ["python", "-m", "form_filler_poc.cli", "run", "--continuous"]
+    command: ["python", "-m", "form_filler_poc.scripts.cli", "run", "--continuous"]
     environment:
       - PYTHONUNBUFFERED=1
       - GEMINI_API_KEY=${GEMINI_API_KEY}
@@ -51,4 +51,3 @@ services:
 volumes:
   app_data:
   logs:
-

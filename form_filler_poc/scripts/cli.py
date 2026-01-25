@@ -4,19 +4,19 @@ Form Filler CLI - Command-line interface for batch form filling.
 
 Usage:
     # Add a job to the queue
-    python -m form_filler_poc.cli add --user user123 --url "https://example.com/form"
+    python -m form_filler_poc.scripts.cli add --user user123 --url "https://example.com/form"
 
     # Process the queue
-    python -m form_filler_poc.cli run --continuous
+    python -m form_filler_poc.scripts.cli run --continuous
 
     # Check job status
-    python -m form_filler_poc.cli status --job abc123
+    python -m form_filler_poc.scripts.cli status --job abc123
 
     # Get stats
-    python -m form_filler_poc.cli stats
+    python -m form_filler_poc.scripts.cli stats
 
     # Load user profile from JSON
-    python -m form_filler_poc.cli load-profile --user user123 --file profile.json
+    python -m form_filler_poc.scripts.cli load-profile --user user123 --file profile.json
 """
 
 import argparse
@@ -31,10 +31,10 @@ from dotenv import load_dotenv
 env_path = Path(__file__).parent / ".env"
 load_dotenv(env_path)
 
-from form_filler_poc.job_tracker import JobTracker
-from form_filler_poc.user_memory import UserMemoryStore
+from form_filler_poc.jobs.job_tracker import JobTracker
+from form_filler_poc.services.user_memory import UserMemoryStore
 from form_filler_poc.logging_config import setup_logging
-from form_filler_poc.batch_runner import process_queue, fill_form_with_tracking
+from form_filler_poc.scripts.batch_runner import process_queue, fill_form_with_tracking
 
 
 def cmd_add(args, tracker: JobTracker):

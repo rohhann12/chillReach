@@ -24,7 +24,7 @@ from typing import Optional, Dict, Any, List
 from dotenv import load_dotenv
 
 from browser_use import Agent, Browser, Tools, ActionResult, BrowserSession
-from form_filler_poc.llm_decision_layer import LLMDecisionLayer, DecisionType
+from .llm_decision_layer import LLMDecisionLayer, DecisionType
 from form_filler_poc.auth_handler import AuthHandler, AuthCredentials, create_auth_tools
 
 logger = logging.getLogger(__name__)
@@ -100,6 +100,7 @@ class IntegratedFormFiller:
         model: str = "gemini-2.0-flash",
         auth_email: Optional[str] = None,
         auth_password: Optional[str] = None,
+        enable_resume_storage: bool = True,
     ):
         """
         Initialize the integrated form filler.
@@ -111,17 +112,33 @@ class IntegratedFormFiller:
             model: LLM model to use
             auth_email: Email for sign-in (if authentication required)
             auth_password: Password for sign-in (optional)
+            enable_resume_storage: Whether to enable S3 resume storage
         """
         self.user_id = user_id
         self.model = model
         self.current_url = ""  # Will be set when fill_form is called
 
         # Initialize memory store
-        from form_filler_poc.user_memory import UserMemoryStore
+        from .user_memory import UserMemoryStore
         self.memory_store = UserMemoryStore(use_cloud=use_cloud)
 
         # Initialize LLM decision layer for fallback logic
         self.decision_layer = LLMDecisionLayer(model=model)
+
+        # Initialize resume storage (S3)
+        self.resume_storage = None
+        self._resume_local_path: Optional[str] = None
+        if enable_resume_storage:
+            try:
+                from .resume_storage import ResumeStorageService
+                import os
+                if os.getenv("RESUME_S3_BUCKET"):
+                    self.resume_storage = ResumeStorageService()
+                    logger.info("Resume storage (S3) initialized")
+                else:
+                    logger.info("Resume storage disabled - RESUME_S3_BUCKET not set")
+            except ImportError as e:
+                logger.warning(f"Resume storage not available: {e}")
 
         # Initialize auth handler if credentials provided
         self.auth_handler: Optional[AuthHandler] = None
@@ -679,6 +696,60 @@ After fixing ALL errors, click Save/Continue again."""
             except Exception as e:
                 return ActionResult(error=str(e))
 
+        # Add resume fetcher tool
+        @tools.action(
+            description="Fetch user's resume from storage. Returns the local file path to use with upload_file action. Call this BEFORE trying to upload a resume."
+        )
+        async def fetch_resume_from_storage(
+            browser_session: BrowserSession = None
+        ) -> ActionResult:
+            """
+            Fetch the user's resume from S3 storage.
+
+            Call this tool when you encounter a resume upload field.
+            It will download the resume and return the local file path
+            that you can use with the upload_file action.
+
+            Returns:
+                Local file path to the resume, or error if not found
+            """
+            try:
+                if filler.resume_storage is None:
+                    return ActionResult(
+                        extracted_content="RESUME_NOT_CONFIGURED: Resume storage is not configured. Skip the resume upload field."
+                    )
+
+                local_path = await filler.resume_storage.fetch_resume(user_id)
+
+                if local_path:
+                    # Store in filler for available_file_paths
+                    filler._resume_local_path = local_path
+                    log_form_event(
+                        event_type="RESUME_FETCH",
+                        user_id=user_id,
+                        form_url=filler.current_url,
+                        status="SUCCESS",
+                        field_value=local_path
+                    )
+                    return ActionResult(
+                        extracted_content=f"RESUME_READY: {local_path}\n\nUse this file path with the upload_file action to upload the resume."
+                    )
+                else:
+                    return ActionResult(
+                        extracted_content="RESUME_NOT_FOUND: No resume found for this user in storage. Skip the resume upload field and continue with other fields."
+                    )
+            except Exception as e:
+                log_form_event(
+                    event_type="RESUME_FETCH",
+                    user_id=user_id,
+                    form_url=filler.current_url,
+                    status="FAILED",
+                    error=str(e)
+                )
+                return ActionResult(
+                    extracted_content=f"RESUME_ERROR: Failed to fetch resume - {str(e)}. Skip the resume upload field."
+                )
+
         # Add auth tools if auth handler is configured
         if self.auth_handler:
             auth_tools = create_auth_tools(self.auth_handler)
@@ -767,9 +838,14 @@ MULTI-PAGE FORM INSTRUCTIONS:
       - DO NOT use the calendar picker - it's unreliable
       - Instead, type directly into the MM and YYYY text boxes
       - Format: MM/YYYY (e.g., "08" for month, "2025" for year)
-   h) Use mark_page_complete() after filling all fields
-   i) Look for "Next", "Continue", or "Save & Continue" button
-   j) Click it to proceed to the next page
+   h) FOR RESUME/CV UPLOAD FIELDS:
+      - Resume is already pre-fetched from storage and available for upload
+      - Simply use upload_file action with the resume file path
+      - If upload fails, skip the resume field and continue with other fields
+      - DO NOT call fetch_resume_from_storage - resume is already available
+   i) Use mark_page_complete() after filling all fields
+   j) Look for "Next", "Continue", or "Save & Continue" button
+   k) Click it to proceed to the next page
 
 5. AFTER CLICKING SAVE/CONTINUE - CHECK FOR VALIDATION ERRORS:
    - Look for red text, error banners, or highlighted fields
@@ -879,7 +955,15 @@ CRITICAL RULES:
   * Click dropdown button to open → WAIT 5 sec → execute_javascript to select option
   * For "No": execute_javascript("[...document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('No')).click()")
   * For "Yes": execute_javascript("[...document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('Yes')).click()")
-- For DATE FIELDS: DO NOT use calendar picker - TYPE directly into MM/YYYY fields
+- For DATE FIELDS - CRITICAL:
+  * DO NOT use calendar picker or date picker icons - they are unreliable
+  * TYPE directly into the text input fields
+  * Look for separate MM and YYYY input boxes and fill them individually
+  * Format: "08" for month (August), "2025" for year
+  * If there's a single date field, try typing "08/2025" or "2025-08"
+  * If date picker popup appears, CLOSE IT and type manually instead
+  * For "From" dates: use start dates from work experience
+  * For "To" dates: use end dates, or check "I currently work here" if applicable
 - ALWAYS use clear=True when filling text fields to prevent duplicate text
 - After clicking Save/Continue: CHECK for errors, FIX them, RETRY
 - Fill ALL pages completely before final submission
@@ -888,10 +972,12 @@ CRITICAL RULES:
 - NEVER repeat the same action twice in a row - if you just filled a field, move to the NEXT field
 - If a field is already filled with correct data, DO NOT fill it again - move on
 
-NAVIGATION RULES (CRITICAL):
-- NEVER click "Back" button - always move FORWARD
-- ALWAYS click "Save and Continue" or "Next" to proceed
-- DO NOT call done() until you see a CONFIRMATION page with "Thank you" or "Application submitted"
+NAVIGATION RULES (CRITICAL - ABSOLUTE):
+- ⛔ NEVER EVER click "Back" button - THIS IS FORBIDDEN
+- ⛔ The "Back" button is POISON - pretend it doesn't exist
+- ⛔ If you see a "Back" button, IGNORE IT COMPLETELY
+- ✅ ONLY click "Save and Continue", "Next", "Continue", or "Submit"
+- ✅ Always move FORWARD, never backward
 - The form has multiple pages - you MUST complete ALL of them:
   1. My Information
   2. My Experience
@@ -902,6 +988,18 @@ NAVIGATION RULES (CRITICAL):
   7. Review & Submit
 - If you're unsure which page you're on, look at the page title/heading
 - The FINAL step is clicking "Submit" on the Review page
+
+WHEN TO CALL done() - STRICT RULES:
+- ⛔ DO NOT call done() until you see ACTUAL confirmation text on the page
+- ⛔ DO NOT call done() if you're still on a form page with input fields
+- ✅ ONLY call done() when you see one of these on the page:
+  * "Thank you for applying"
+  * "Application submitted"
+  * "Your application has been received"
+  * "We have received your application"
+  * A confirmation number or reference ID
+- If unsure, look for a confirmation message before calling done()
+- If no confirmation visible, keep trying to submit
 
 ANTI-LOOP GUARDS (CRITICAL - MUST FOLLOW):
 - Track what you've done in memory - don't repeat the same action
@@ -924,6 +1022,36 @@ DROPDOWN FAILURE RECOVERY:
 - If option doesn't exist → select the FIRST similar option you see
 - After ANY dropdown selection (success or failure) → MOVE TO NEXT FIELD
 - DO NOT re-open the same dropdown after selecting something
+
+LOCATION FIELDS - CRITICAL (MUST FOLLOW EXACTLY):
+- For work experience location: Use the JOB location from the job posting, NOT user's home address
+  * If job is in "Toronto, Canada" → Location = "Toronto"
+  * If job is in "New York, USA" → Location = "New York"
+  * Look at the job title/URL to determine the job location
+- For user address fields (My Information page):
+  * Address Line 1: "Thapar University Campus"
+  * City: "Patiala"
+  * State/Province: "Punjab"
+  * Postal Code: "147004"
+  * Country: "India"
+- DO NOT mix up job location with user home address
+- For "Location" in work experience: use where the job/internship is located
+- For "Address" in personal info: use user's actual address (Patiala, India)
+
+TERMS, AGREEMENTS, DISCLOSURES - JUST ACCEPT (CRITICAL):
+- ✅ ALWAYS click "I Agree", "I Accept", "Yes" for any terms/conditions
+- ✅ DO NOT read the terms - just accept them immediately
+- ✅ For NDA (Non-Disclosure Agreement): Select "I have read and agree" or "I Agree"
+- ✅ For Arbitration Agreement: Select "I have read and agree" or "I Agree"
+- ✅ For Privacy Policy: Check the checkbox or select "I Agree"
+- ✅ For any checkbox asking to acknowledge/accept: CHECK IT
+- When using JavaScript for agreement dropdowns:
+  * Try: [...document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('agree')).click()
+  * Or: [...document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('Agree')).click()
+  * Or: [...document.querySelectorAll('[role=option]')][0].click() (just select first option)
+- If "I Agree" fails, just click the FIRST option in the dropdown
+- For checkboxes: Just CLICK them to check/accept
+- NEVER spend more than 2 attempts on any agreement field - accept and move on
 """
         # Add auth instructions if auth handler is configured
         if self.auth_handler:
@@ -1054,12 +1182,30 @@ Email for sign-in: {self.auth_handler.get_email()}
                 headless=headless,
             )
 
+        # Pre-fetch resume from S3 if resume storage is configured
+        if self.resume_storage:
+            try:
+                logger.info("Pre-fetching resume from S3...")
+                self._resume_local_path = await self.resume_storage.fetch_resume(self.user_id)
+                if self._resume_local_path:
+                    logger.info(f"Resume fetched to: {self._resume_local_path}")
+                else:
+                    logger.info("No resume found in S3 for this user")
+            except Exception as e:
+                logger.warning(f"Failed to pre-fetch resume: {e}")
+                self._resume_local_path = None
+
         # Create step callback for rate limiting (5 second delay between steps)
         import asyncio
         async def step_delay_callback(browser_state, agent_output, step_num):
             """Add delay between steps to prevent 429 rate limiting"""
             logger.info(f"[Rate Limit] Waiting 5 seconds before next step (step {step_num + 1})...")
             await asyncio.sleep(5)
+
+        # Build available file paths (for resume uploads)
+        available_file_paths = []
+        if self._resume_local_path:
+            available_file_paths.append(self._resume_local_path)
 
         # Create agent
         agent = Agent(
@@ -1069,6 +1215,7 @@ Email for sign-in: {self.auth_handler.get_email()}
             browser=browser,
             max_actions_per_step=4,
             register_new_step_callback=step_delay_callback,
+            available_file_paths=available_file_paths if available_file_paths else None,
         )
 
         result = {

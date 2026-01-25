@@ -11,15 +11,14 @@ Features:
 import asyncio
 import logging
 import os
-import uuid
 import re
 from pathlib import Path
 from typing import Optional, Dict, Any
 from dotenv import load_dotenv
 
-from form_filler_poc.job_tracker import JobTracker, JobStatus
+from form_filler_poc.jobs.job_tracker import JobTracker, JobStatus
 from form_filler_poc.logging_config import setup_logging, JobLogger
-from form_filler_poc.user_memory import UserMemoryStore
+from form_filler_poc.services.user_memory import UserMemoryStore
 
 # Load environment
 env_path = Path(__file__).parent / ".env"
@@ -57,15 +56,15 @@ async def fill_form_with_tracking(
     user_profile: Dict[str, Any],
     tracker: JobTracker,
     headless: bool = True
-) -> bool:
-    """
-    Fill a form with full status tracking and success detection.
+    ) -> bool:
+    """Fill a form with full status tracking and success detection.
 
-    Uses IntegratedFormFiller which combines browser-use with multi-agent workflow.
+    Uses IntegratedFormFiller which combines browser-use with multi-agent
+    workflow.
 
     Returns True if confirmation page was detected, False otherwise.
     """
-    from form_filler_poc.integrated_form_filler import IntegratedFormFiller
+    from form_filler_poc.services.integrated_form_filler import IntegratedFormFiller
 
     # Update status to running
     tracker.update_status(job_id, JobStatus.RUNNING)

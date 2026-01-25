@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 from form_filler_poc.utils.resume_parser import ResumeParser
-from form_filler_poc.user_memory import UserMemoryStore
+from form_filler_poc.services.user_memory import UserMemoryStore
 
 logger = logging.getLogger(__name__)
 
