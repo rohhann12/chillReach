@@ -1,332 +1,184 @@
 "use client"
 
-import { Navigation } from "@/components/Navigation"
-import { JobCard } from "@/components/JobCard"
-import { Search, Filter, Sparkles, ChevronLeft, ChevronRight } from "lucide-react"
-import { useState, useEffect, useCallback } from "react"
-import { getJobs, saveSelectedJobs, JobData } from "@/lib/api"
+import { AppLayout } from "@/components/app/AppLayout"
+import { StatsCard } from "@/components/app/StatsCard"
+import { ApplicationCard } from "@/components/app/ApplicationCard"
+import { JobRecommendationCard } from "@/components/app/JobRecommendationCard"
+import { ProfileCompletion } from "@/components/app/ProfileCompletion"
+import { EngagementStats } from "@/components/app/EngagementStats"
+import { FileText, Users, Monitor, Gift } from "lucide-react"
+import { useState } from "react"
 
-const FILTERS = {
-    type: ["Full-time", "Part-time", "Contract", "Freelance"],
-    location: ["Remote", "On-site", "Hybrid"],
-    experience: ["Entry", "Mid-Level", "Senior", "Lead"],
-    category: ["Engineering", "Design", "Marketing", "Sales", "Product"]
-}
+const APPLICATION_TABS = [
+  "All Applications",
+  "Interview",
+  "Screening",
+  "Assessment",
+  "Offering",
+  "Acceptance",
+  "Reject"
+]
+
+const JOB_TABS = [
+  "For You",
+  "Trending Jobs",
+  "New This Week",
+  "Nearby Opportunities",
+  "Urgently Hiring"
+]
 
 export default function Dashboard() {
-    const [jobs, setJobs] = useState<JobData[]>([])
-    const [loading, setLoading] = useState(true)
-    const [error, setError] = useState<string | null>(null)
-    const [page, setPage] = useState(1)
-    const [totalJobs, setTotalJobs] = useState(0)
-    const [pageSize] = useState(20)
-    const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(new Set())
-    const [applyingJobs, setApplyingJobs] = useState(false)
+  const [activeAppTab, setActiveAppTab] = useState("All Applications")
+  const [activeJobTab, setActiveJobTab] = useState("For You")
 
-    const [selectedFilters, setSelectedFilters] = useState({
-        type: [] as string[],
-        location: [] as string[],
-        experience: [] as string[],
-        category: [] as string[]
-    })
-    const [searchQuery, setSearchQuery] = useState("")
-
-    const fetchJobs = useCallback(async () => {
-        setLoading(true)
-        setError(null)
-        try {
-            const response = await getJobs({
-                page,
-                page_size: pageSize,
-                title: searchQuery || undefined,
-                location: selectedFilters.location.length > 0 ? selectedFilters.location[0] : undefined,
-                employment_type: selectedFilters.type.length > 0 ? selectedFilters.type[0] : undefined,
-            })
-            setJobs(response.jobs)
-            setTotalJobs(response.total)
-        } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to fetch jobs")
-        } finally {
-            setLoading(false)
-        }
-    }, [page, pageSize, searchQuery, selectedFilters.location, selectedFilters.type])
-
-    useEffect(() => {
-        fetchJobs()
-    }, [fetchJobs])
-
-    const toggleJobSelection = (jobId: string) => {
-        setSelectedJobIds(prev => {
-            const next = new Set(prev)
-            if (next.has(jobId)) {
-                next.delete(jobId)
-            } else {
-                next.add(jobId)
-            }
-            return next
-        })
+  const recentApplications = [
+    {
+      title: "Sales & Marketing",
+      company: "Slack",
+      location: "California",
+      type: "Fulltime",
+      experience: "4-5 Years",
+      status: "Applied" as const,
+      timeAgo: "2 days ago",
+      logoColor: "bg-gradient-to-br from-purple-500 to-pink-500",
+      logo: "S"
+    },
+    {
+      title: "Project Manager",
+      company: "Tesla",
+      location: "New York",
+      type: "Fulltime",
+      experience: "4-5 Years",
+      status: "Interview" as const,
+      timeAgo: "2 days ago",
+      logoColor: "bg-gradient-to-br from-red-500 to-red-600",
+      logo: "T"
+    },
+    {
+      title: "Lead UI/UX Designer",
+      company: "Airbnb",
+      location: "London",
+      type: "Fulltime",
+      experience: "4-5 Years",
+      status: "Screening" as const,
+      timeAgo: "2 days ago",
+      logoColor: "bg-gradient-to-br from-pink-500 to-red-400",
+      logo: "A"
     }
+  ]
 
-    const handleApplySelected = async () => {
-        if (selectedJobIds.size === 0) return
-
-        setApplyingJobs(true)
-        try {
-            await saveSelectedJobs(Array.from(selectedJobIds))
-            setSelectedJobIds(new Set())
-            alert(`Successfully saved ${selectedJobIds.size} jobs for application!`)
-        } catch (err) {
-            alert(err instanceof Error ? err.message : "Failed to save selected jobs")
-        } finally {
-            setApplyingJobs(false)
-        }
+  const jobRecommendations = [
+    {
+      title: "Lead UI/UX Designer",
+      company: "Airbnb",
+      location: "London",
+      type: "Fulltime",
+      experience: "4-5 Years",
+      salary: "50K - 60K",
+      timeAgo: "2 hours ago",
+      logoColor: "bg-gradient-to-br from-pink-500 to-red-400",
+      logo: "A",
+      suitYouBest: true
+    },
+    {
+      title: "UX Designer",
+      company: "Google",
+      location: "New York",
+      type: "Fulltime",
+      experience: "4-5 Years",
+      salary: "50K - 60K",
+      timeAgo: "1 day ago",
+      logoColor: "bg-gradient-to-br from-blue-500 to-green-500",
+      logo: "G",
+      suitYouBest: true
     }
+  ]
 
-    const totalPages = Math.ceil(totalJobs / pageSize)
+  const rightSidebar = (
+    <div className="space-y-6">
+      <ProfileCompletion
+        percentage={78}
+        suggestion="Add your contact details so recruiters can reach out with the roles you've been waiting for..."
+      />
+      <EngagementStats views={29} />
+    </div>
+  )
 
-    const toggleFilter = (category: keyof typeof selectedFilters, value: string) => {
-        setSelectedFilters(prev => {
-            const current = prev[category]
-            const updated = current.includes(value)
-                ? current.filter(item => item !== value)
-                : [...current, value]
-            return { ...prev, [category]: updated }
-        })
-        setPage(1) // Reset to first page when filters change
-    }
+  return (
+    <AppLayout rightSidebar={rightSidebar}>
+      <div className="max-w-5xl">
+        {/* Page Title */}
+        <h1 className="text-2xl font-bold text-gray-900 mb-6">Overview</h1>
 
-    // Trigger search on Enter key or with debounce
-    const handleSearchKeyDown = (e: React.KeyboardEvent) => {
-        if (e.key === 'Enter') {
-            setPage(1)
-            fetchJobs()
-        }
-    }
-
-    return (
-        <div className="min-h-screen bg-slate-100">
-            <Navigation />
-            <main className="pt-32 pb-16 max-w-7xl mx-auto px-4">
-                <div className="flex items-center justify-between mb-8">
-                    <h1 className="text-3xl font-bold text-[#0f172a]">Find Your Next Role</h1>
-                    <div className="flex items-center gap-4">
-                        {selectedJobIds.size > 0 && (
-                            <button
-                                onClick={handleApplySelected}
-                                disabled={applyingJobs}
-                                className="flex items-center gap-2 px-4 py-2 bg-[#0f172a] text-white rounded-lg hover:bg-[#0f172a]/90 transition-colors font-medium disabled:opacity-50"
-                            >
-                                <Sparkles className="w-4 h-4" />
-                                {applyingJobs ? "Saving..." : `Apply to ${selectedJobIds.size} Selected`}
-                            </button>
-                        )}
-                        <div className="text-gray-500">
-                            Showing {jobs.length} of {totalJobs} jobs
-                        </div>
-                    </div>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
-                    {/* Filters Sidebar */}
-                    <div className="lg:col-span-1 space-y-8">
-                        {/* Search */}
-                        <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-                            <h3 className="font-semibold text-gray-900 mb-4 flex items-center gap-2">
-                                <Search className="w-4 h-4" />
-                                Search
-                            </h3>
-                            <input
-                                type="text"
-                                placeholder="Job title (press Enter to search)..."
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
-                                onKeyDown={handleSearchKeyDown}
-                                className="w-full px-4 py-2 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all text-sm"
-                            />
-                        </div>
-
-                        {/* Filter Groups */}
-                        <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm space-y-6">
-                            <div className="flex items-center justify-between">
-                                <h3 className="font-semibold text-gray-900 flex items-center gap-2">
-                                    <Filter className="w-4 h-4" />
-                                    Filters
-                                </h3>
-                                {(selectedFilters.type.length > 0 || selectedFilters.location.length > 0 || selectedFilters.experience.length > 0 || selectedFilters.category.length > 0) && (
-                                    <button
-                                        onClick={() => setSelectedFilters({ type: [], location: [], experience: [], category: [] })}
-                                        className="text-xs text-blue-600 hover:text-blue-700 font-medium"
-                                    >
-                                        Clear all
-                                    </button>
-                                )}
-                            </div>
-
-                            {/* Job Type */}
-                            <div>
-                                <h4 className="text-sm font-medium text-gray-900 mb-3 block">Job Type</h4>
-                                <div className="space-y-2">
-                                    {FILTERS.type.map(type => (
-                                        <label key={type} className="flex items-center gap-2 cursor-pointer group">
-                                            <div className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${selectedFilters.type.includes(type) ? "bg-blue-600 border-blue-600" : "border-gray-300 group-hover:border-blue-400"}`}>
-                                                {selectedFilters.type.includes(type) && <CheckIcon />}
-                                            </div>
-                                            <input
-                                                type="checkbox"
-                                                className="hidden"
-                                                checked={selectedFilters.type.includes(type)}
-                                                onChange={() => toggleFilter('type', type)}
-                                            />
-                                            <span className="text-sm text-gray-600 group-hover:text-gray-900 transition-colors">{type}</span>
-                                        </label>
-                                    ))}
-                                </div>
-                            </div>
-
-                            <div className="h-px bg-gray-100" />
-
-                            {/* Location */}
-                            <div>
-                                <h4 className="text-sm font-medium text-gray-900 mb-3 block">Location</h4>
-                                <div className="space-y-2">
-                                    {FILTERS.location.map(loc => (
-                                        <label key={loc} className="flex items-center gap-2 cursor-pointer group">
-                                            <div className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${selectedFilters.location.includes(loc) ? "bg-blue-600 border-blue-600" : "border-gray-300 group-hover:border-blue-400"}`}>
-                                                {selectedFilters.location.includes(loc) && <CheckIcon />}
-                                            </div>
-                                            <input
-                                                type="checkbox"
-                                                className="hidden"
-                                                checked={selectedFilters.location.includes(loc)}
-                                                onChange={() => toggleFilter('location', loc)}
-                                            />
-                                            <span className="text-sm text-gray-600 group-hover:text-gray-900 transition-colors">{loc}</span>
-                                        </label>
-                                    ))}
-                                </div>
-                            </div>
-
-                            <div className="h-px bg-gray-100" />
-
-                            {/* Experience */}
-                            <div>
-                                <h4 className="text-sm font-medium text-gray-900 mb-3 block">Experience</h4>
-                                <div className="space-y-2">
-                                    {FILTERS.experience.map(exp => (
-                                        <label key={exp} className="flex items-center gap-2 cursor-pointer group">
-                                            <div className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${selectedFilters.experience.includes(exp) ? "bg-blue-600 border-blue-600" : "border-gray-300 group-hover:border-blue-400"}`}>
-                                                {selectedFilters.experience.includes(exp) && <CheckIcon />}
-                                            </div>
-                                            <input
-                                                type="checkbox"
-                                                className="hidden"
-                                                checked={selectedFilters.experience.includes(exp)}
-                                                onChange={() => toggleFilter('experience', exp)}
-                                            />
-                                            <span className="text-sm text-gray-600 group-hover:text-gray-900 transition-colors">{exp}</span>
-                                        </label>
-                                    ))}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Job Listings */}
-                    <div className="lg:col-span-3">
-                        {loading ? (
-                            <div className="text-center py-12 bg-white rounded-2xl border border-gray-100">
-                                <div className="animate-spin w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full mx-auto mb-4"></div>
-                                <p className="text-gray-500">Loading jobs...</p>
-                            </div>
-                        ) : error ? (
-                            <div className="text-center py-12 bg-white rounded-2xl border border-red-100">
-                                <p className="text-red-600 mb-4">{error}</p>
-                                <button onClick={fetchJobs} className="text-blue-600 hover:text-blue-700 font-medium">
-                                    Try again
-                                </button>
-                            </div>
-                        ) : (
-                            <div className="space-y-4">
-                                {jobs.length > 0 ? (
-                                    <>
-                                        {jobs.map((job) => (
-                                            <div key={job.id} className="flex items-center gap-3">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={selectedJobIds.has(job.id)}
-                                                    onChange={() => toggleJobSelection(job.id)}
-                                                    className="w-5 h-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                                                />
-                                                <div className="flex-1">
-                                                    <JobCard
-                                                        title={job.title}
-                                                        company={job.company || job.companyName || "Unknown"}
-                                                        location={job.location || "Remote"}
-                                                        salary={job.salaryRange || "Not specified"}
-                                                        type={job.employmentType || "Full-time"}
-                                                        platform={job.source as "LinkedIn" | "Indeed" | "Glassdoor" | "Wellfound" || "LinkedIn"}
-                                                        postedAt={job.postedAt || "Recently"}
-                                                    />
-                                                </div>
-                                            </div>
-                                        ))}
-
-                                        {/* Pagination */}
-                                        {totalPages > 1 && (
-                                            <div className="flex items-center justify-center gap-4 mt-8">
-                                                <button
-                                                    onClick={() => setPage(p => Math.max(1, p - 1))}
-                                                    disabled={page === 1}
-                                                    className="flex items-center gap-1 px-4 py-2 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
-                                                >
-                                                    <ChevronLeft className="w-4 h-4" />
-                                                    Previous
-                                                </button>
-                                                <span className="text-gray-600">
-                                                    Page {page} of {totalPages}
-                                                </span>
-                                                <button
-                                                    onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                                                    disabled={page === totalPages}
-                                                    className="flex items-center gap-1 px-4 py-2 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
-                                                >
-                                                    Next
-                                                    <ChevronRight className="w-4 h-4" />
-                                                </button>
-                                            </div>
-                                        )}
-                                    </>
-                                ) : (
-                                    <div className="text-center py-12 bg-white rounded-2xl border border-gray-100">
-                                        <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-4">
-                                            <Search className="w-8 h-8 text-gray-400" />
-                                        </div>
-                                        <h3 className="text-lg font-semibold text-gray-900">No jobs found</h3>
-                                        <p className="text-gray-500 mt-2">Try adjusting your filters or search query.</p>
-                                        <button
-                                            onClick={() => {
-                                                setSelectedFilters({ type: [], location: [], experience: [], category: [] })
-                                                setSearchQuery("")
-                                            }}
-                                            className="mt-4 text-blue-600 hover:text-blue-700 font-medium"
-                                        >
-                                            Clear all filters
-                                        </button>
-                                    </div>
-                                )}
-                            </div>
-                        )}
-                    </div>
-                </div>
-            </main>
+        {/* Stats Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+          <StatsCard label="Top Applications" value={124} icon={FileText} />
+          <StatsCard label="Interviews" value="08" icon={Users} />
+          <StatsCard label="In Screening" value={15} icon={Monitor} />
+          <StatsCard label="Offers Received" value="03" icon={Gift} />
         </div>
-    )
-}
 
-function CheckIcon() {
-    return (
-        <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-        </svg>
-    )
+        {/* Application Status Tabs */}
+        <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-2">
+          {APPLICATION_TABS.map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setActiveAppTab(tab)}
+              className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
+                activeAppTab === tab
+                  ? "bg-gray-900 text-white"
+                  : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50"
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+
+        {/* Recent Apply Section */}
+        <div className="mb-8">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-semibold text-gray-900">Recent Apply</h2>
+            <button className="text-sm text-gray-500 hover:text-gray-900">See All</button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {recentApplications.map((app, index) => (
+              <ApplicationCard key={index} {...app} />
+            ))}
+          </div>
+        </div>
+
+        {/* Job Recommendations Section */}
+        <div>
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-semibold text-gray-900">Job Recommendation</h2>
+            <button className="text-sm text-gray-500 hover:text-gray-900">See All</button>
+          </div>
+
+          {/* Job Tabs */}
+          <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-2">
+            {JOB_TABS.map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setActiveJobTab(tab)}
+                className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
+                  activeJobTab === tab
+                    ? "bg-gray-900 text-white"
+                    : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50"
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {jobRecommendations.map((job, index) => (
+              <JobRecommendationCard key={index} {...job} />
+            ))}
+          </div>
+        </div>
+      </div>
+    </AppLayout>
+  )
 }

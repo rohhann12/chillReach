@@ -224,7 +224,7 @@ export function EmailTemplatesSection() {
                                 placeholder="recipient@company.com"
                                 value={customEmail.to}
                                 onChange={(e) => setCustomEmail({ ...customEmail, to: e.target.value })}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
+                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-black"
                             />
                         </div>
                         <div>
@@ -234,7 +234,7 @@ export function EmailTemplatesSection() {
                                 placeholder="Enter email subject..."
                                 value={customEmail.subject}
                                 onChange={(e) => setCustomEmail({ ...customEmail, subject: e.target.value })}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
+                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-black"
                             />
                         </div>
                         <div>
@@ -244,7 +244,7 @@ export function EmailTemplatesSection() {
                                 value={customEmail.body}
                                 onChange={(e) => setCustomEmail({ ...customEmail, body: e.target.value })}
                                 rows={10}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none"
+                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none placeholder:text-black"
                             />
                         </div>
                         <div className="flex gap-3 pt-4">

@@ -33,5 +33,6 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:8001/health || exit 1
 
 # Default: Run API server (can override with 'worker' or 'cli')
-CMD ["uvicorn", "form_filler_poc.api:app", "--host", "0.0.0.0", "--port", "8001"]
+# Use PORT env var if set (Railway provides this), otherwise default to 8001
+CMD ["sh", "-c", "uvicorn form_filler_poc.api:app --host 0.0.0.0 --port ${PORT:-8001}"]
 

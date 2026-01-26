@@ -1,27 +1,29 @@
 "use client"
 
-import { Navigation } from "@/components/Navigation"
-import { HeroSearch } from "@/components/HeroSearch"
-import { DemoVideo } from "@/components/DemoVideo"
-import { JobListings } from "@/components/JobListings"
-import { MailAwaySection } from "@/components/MailAwaySection"
-import { PricingSection } from "@/components/PricingSection"
-import { OurOfferings } from "@/components/OurOfferings"
-import { Footer } from "@/components/Footer"
+import { LandingNavigation } from "@/components/landing/LandingNavigation"
+import { HeroSection } from "@/components/landing/HeroSection"
+import { TrendingJobs } from "@/components/landing/TrendingJobs"
+import { PlatformSolutions } from "@/components/landing/PlatformSolutions"
+import { FeaturedJobs } from "@/components/landing/FeaturedJobs"
+import { Testimonials } from "@/components/landing/Testimonials"
+import { CVSubmission } from "@/components/landing/CVSubmission"
+import { Newsletter } from "@/components/landing/Newsletter"
+import { LandingFooter } from "@/components/landing/LandingFooter"
 
 export default function Home() {
   return (
-    <div className="min-h-screen bg-slate-100">
-      <Navigation />
-      <main className="pt-32 pb-16 max-w-6xl mx-auto">
-        <HeroSearch />
-        <DemoVideo />
-        <JobListings />
-        <MailAwaySection />
-        <OurOfferings />
-        <PricingSection />
+    <div className="min-h-screen bg-[#f8f9fa]">
+      <LandingNavigation />
+      <main>
+        <HeroSection />
+        <TrendingJobs />
+        <PlatformSolutions />
+        <FeaturedJobs />
+        <Testimonials />
+        <CVSubmission />
+        <Newsletter />
       </main>
-      <Footer />
+      <LandingFooter />
     </div>
   )
 }

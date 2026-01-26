@@ -1,0 +1,45 @@
+# Files to ignore when deploying to Railway
+# Similar to .gitignore but for Railway builds
+
+# Development files
+.env
+.env.local
+*.pyc
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+data/logs/
+
+# Data files (will be in volume)
+data/app.db
+data/chromadb/
+
+# Documentation
+*.md
+!README.md
+
+# Git
+.git/
+.gitignore
+
+# Docker
+docker-compose.yml
+Dockerfile.dev

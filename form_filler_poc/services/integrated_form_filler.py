@@ -206,6 +206,13 @@ class IntegratedFormFiller:
             Returns:
                 The value to fill, or NOT_FOUND if no match
             """
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🔧 get_field_value")
+            logger.info(f"[ToolCall]    User ID: {user_id}")
+            logger.info(f"[ToolCall]    Field: '{field_label}'")
+            logger.info(f"[ToolCall]    Section: {section or 'all'}")
+            logger.info(f"[ToolCall]    Action: Querying ChromaDB for semantic match...")
+
             try:
                 results = memory.query_user_data(
                     user_id=user_id,
@@ -218,6 +225,12 @@ class IntegratedFormFiller:
                     value = results[0]['value']
                     field_name = results[0]['field_name']
                     filler.filled_fields.append(field_label)
+
+                    logger.info(f"[ToolCall] ✅ ChromaDB MATCH FOUND")
+                    logger.info(f"[ToolCall]    Matched field: {field_name}")
+                    logger.info(f"[ToolCall]    Value: '{value[:50]}...' " if len(str(value)) > 50 else f"[ToolCall]    Value: '{value}'")
+                    logger.info(f"[ToolCall]    Confidence: {results[0].get('confidence')}")
+                    logger.info("-" * 40)
 
                     # Structured logging for field fill
                     log_form_event(
@@ -232,6 +245,9 @@ class IntegratedFormFiller:
                     )
                     return ActionResult(extracted_content=value)
                 else:
+                    logger.info(f"[ToolCall] ⚠️ NO MATCH in ChromaDB for '{field_label}'")
+                    logger.info("-" * 40)
+
                     log_form_event(
                         event_type="FIELD_FILL",
                         user_id=user_id,
@@ -258,14 +274,27 @@ class IntegratedFormFiller:
             browser_session: BrowserSession = None
         ) -> ActionResult:
             """Returns all user data organized by section."""
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🔧 get_all_profile_data")
+            logger.info(f"[ToolCall]    User ID: {user_id}")
+            logger.info(f"[ToolCall]    Action: Fetching complete profile from ChromaDB...")
+
             try:
                 all_data = memory.get_all_user_data(user_id)
                 if all_data:
                     lines = []
+                    total_fields = 0
                     for section, fields in all_data.items():
                         lines.append(f"\n[{section}]")
+                        total_fields += len(fields)
                         for k, v in fields.items():
                             lines.append(f"  {k}: {v}")
+
+                    logger.info(f"[ToolCall] ✅ PROFILE DATA RETRIEVED FROM CHROMADB")
+                    logger.info(f"[ToolCall]    Sections: {list(all_data.keys())}")
+                    logger.info(f"[ToolCall]    Total fields: {total_fields}")
+                    logger.info("-" * 40)
+
                     log_form_event(
                         event_type="PROFILE_FETCH",
                         user_id=user_id,
@@ -276,8 +305,13 @@ class IntegratedFormFiller:
                     return ActionResult(
                         extracted_content="User Profile:" + "\n".join(lines)
                     )
+
+                logger.info(f"[ToolCall] ⚠️ No user data available in ChromaDB")
+                logger.info("-" * 40)
                 return ActionResult(extracted_content="No user data available")
             except Exception as e:
+                logger.error(f"[ToolCall] ❌ Error fetching profile: {e}")
+                logger.info("-" * 40)
                 return ActionResult(error=str(e))
 
         @tools.action(
@@ -413,8 +447,19 @@ class IntegratedFormFiller:
             Returns:
                 A reasonable value to use, or empty if cannot determine
             """
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🔧 get_fallback_value")
+            logger.info(f"[ToolCall]    User ID: {user_id}")
+            logger.info(f"[ToolCall]    Field: '{field_label}'")
+            logger.info(f"[ToolCall]    Field Type: {field_type}")
+            logger.info(f"[ToolCall]    Action: Fetching profile from ChromaDB for LLM inference...")
+
             try:
                 all_data = memory.get_all_user_data(user_id)
+
+                logger.info(f"[ToolCall]    Profile sections loaded: {list(all_data.keys()) if all_data else 'none'}")
+                logger.info(f"[ToolCall]    Calling LLM Decision Layer for fallback value...")
+
                 decision = await filler.decision_layer.get_fallback_value(
                     field_label=field_label,
                     field_type=field_type,
@@ -425,6 +470,12 @@ class IntegratedFormFiller:
                 if decision.value:
                     filler.filled_fields.append(field_label)
                     filler.skipped_fields.append(field_label)  # Mark as fallback
+
+                    logger.info(f"[ToolCall] ✅ FALLBACK VALUE GENERATED")
+                    logger.info(f"[ToolCall]    Value: '{decision.value}'")
+                    logger.info(f"[ToolCall]    Confidence: {decision.confidence}")
+                    logger.info(f"[ToolCall]    Reasoning: {decision.reasoning[:50]}...")
+                    logger.info("-" * 40)
 
                     log_form_event(
                         event_type="FIELD_FILL",
@@ -438,6 +489,9 @@ class IntegratedFormFiller:
                     )
                     return ActionResult(extracted_content=decision.value)
                 else:
+                    logger.info(f"[ToolCall] ⚠️ No fallback value could be generated")
+                    logger.info("-" * 40)
+
                     log_form_event(
                         event_type="FIELD_FILL",
                         user_id=user_id,

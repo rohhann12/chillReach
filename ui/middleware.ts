@@ -1,16 +1,36 @@
-import { auth } from "@/auth"
+import { NextResponse } from "next/server"
+import type { NextRequest } from "next/server"
 
-export default auth((req) => {
-  if (!req.auth && req.nextUrl.pathname.startsWith("/dashboard")) {
-    const newUrl = new URL("/login", req.nextUrl.origin)
-    return Response.redirect(newUrl)
+export function middleware(request: NextRequest) {
+  // Check for auth_token cookie set by FastAPI backend
+  const authToken = request.cookies.get("auth_token")
+
+  const isProtectedRoute =
+    request.nextUrl.pathname.startsWith("/dashboard") ||
+    request.nextUrl.pathname.startsWith("/profile") ||
+    request.nextUrl.pathname.startsWith("/jobs")
+
+  const isAuthRoute =
+    request.nextUrl.pathname === "/login" ||
+    request.nextUrl.pathname === "/signup"
+
+  const isHomePage = request.nextUrl.pathname === "/"
+
+  // Redirect to login if accessing protected route without auth
+  if (isProtectedRoute && !authToken) {
+    const loginUrl = new URL("/login", request.url)
+    return NextResponse.redirect(loginUrl)
   }
-  if (!req.auth && req.nextUrl.pathname.startsWith("/profile")) {
-    const newUrl = new URL("/login", req.nextUrl.origin)
-    return Response.redirect(newUrl)
+
+  // Redirect to dashboard if accessing auth routes or home page while already logged in
+  if ((isAuthRoute || isHomePage) && authToken) {
+    const dashboardUrl = new URL("/dashboard", request.url)
+    return NextResponse.redirect(dashboardUrl)
   }
-})
+
+  return NextResponse.next()
+}
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/profile/:path*"],
+  matcher: ["/", "/dashboard/:path*", "/profile/:path*", "/jobs/:path*", "/login", "/signup"],
 }

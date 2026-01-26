@@ -2,9 +2,9 @@
 
 import { useEffect, useState, Suspense } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Navigation } from "@/components/Navigation"
+import { AppNavbar } from "@/components/AppNavbar"
 import { ProfileView } from "@/components/ProfileView"
-import { ProfileData, getEmptyProfile, getSampleProfile } from "@/types/profile"
+import { ProfileData, getEmptyProfile } from "@/types/profile"
 
 function ProfileViewContent() {
   const router = useRouter()
@@ -16,29 +16,45 @@ function ProfileViewContent() {
     const profileName = searchParams.get("name")
     const creationMethod = searchParams.get("method") as "upload" | "scratch" | null
 
+    // First, try to load from localStorage (this will have parsed resume data)
+    const stored = localStorage.getItem("currentProfile")
+
+    if (stored) {
+      try {
+        const parsedData = JSON.parse(stored) as ProfileData
+
+        // If we have query params, verify this is the right profile
+        if (profileName) {
+          const decodedName = decodeURIComponent(profileName)
+
+          // Check if the stored profile matches the requested name
+          if (parsedData.name === decodedName) {
+            // Use the stored (possibly parsed) profile
+            setProfileData(parsedData)
+            return
+          }
+        }
+
+        // If no name specified or name matches, use stored profile
+        setProfileData(parsedData)
+        return
+      } catch {
+        // Invalid JSON, continue to create new profile
+        console.error("Failed to parse stored profile")
+      }
+    }
+
+    // If no stored profile and we have query params, create new profile
     if (profileName && creationMethod) {
-      // Create profile based on method
       const decodedName = decodeURIComponent(profileName)
-      const data = creationMethod === "upload"
-        ? getSampleProfile(decodedName)
-        : getEmptyProfile(decodedName)
+      // Only use empty profile for scratch mode (upload mode should have data in localStorage already)
+      const data = getEmptyProfile(decodedName)
+      data.creationMethod = creationMethod
       setProfileData(data)
-      // Store in localStorage for persistence
       localStorage.setItem("currentProfile", JSON.stringify(data))
     } else {
-      // Try to load from localStorage
-      const stored = localStorage.getItem("currentProfile")
-      if (stored) {
-        try {
-          setProfileData(JSON.parse(stored))
-        } catch (e) {
-          // If no valid stored profile, redirect to profile management
-          router.push("/profile")
-        }
-      } else {
-        // No profile found, redirect to profile management
-        router.push("/profile")
-      }
+      // No profile found, redirect to profile management
+      router.push("/profile")
     }
   }, [searchParams, router])
 
@@ -56,7 +72,7 @@ function ProfileViewContent() {
 
   return (
     <div className="min-h-screen bg-gray-100">
-      <Navigation />
+      <AppNavbar />
       <ProfileView profileData={profileData} onBack={handleBackToProfiles} />
     </div>
   )

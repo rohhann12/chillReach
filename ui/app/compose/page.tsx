@@ -78,7 +78,7 @@ export default function ComposePage() {
                                     placeholder="recipient@company.com"
                                     value={email.to}
                                     onChange={(e) => setEmail({ ...email, to: e.target.value })}
-                                    className="w-full pl-12 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
+                                    className="w-full pl-12 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-black"
                                 />
                             </div>
                         </div>
@@ -91,7 +91,7 @@ export default function ComposePage() {
                                 placeholder="Enter email subject..."
                                 value={email.subject}
                                 onChange={(e) => setEmail({ ...email, subject: e.target.value })}
-                                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all font-medium"
+                                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all font-medium placeholder:text-black"
                             />
                         </div>
 
@@ -103,7 +103,7 @@ export default function ComposePage() {
                                 value={email.body}
                                 onChange={(e) => setEmail({ ...email, body: e.target.value })}
                                 rows={12}
-                                className="w-full px-4 py-4 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none leading-relaxed"
+                                className="w-full px-4 py-4 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none leading-relaxed placeholder:text-black"
                             />
                         </div>
 

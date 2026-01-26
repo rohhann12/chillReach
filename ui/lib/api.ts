@@ -169,7 +169,108 @@ export async function submitProfile(profile: SectionedProfileData): Promise<{ st
   });
 }
 
-export async function getProfile(): Promise<SectionedProfileData> {
-  return apiRequest<SectionedProfileData>("/profile");
+export interface GetProfileResponse {
+  user_id: string;
+  profile: SectionedProfileData;
+  sections: string[];
 }
 
+export async function getProfile(): Promise<GetProfileResponse> {
+  return apiRequest<GetProfileResponse>("/profile");
+}
+
+export async function updateProfile(data: Record<string, unknown>): Promise<{ status: string; message: string }> {
+  return apiRequest("/profile/update", {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+// ============ Resume Parsing API ============
+
+const PDF_EXTRACTOR_URL = process.env.NEXT_PUBLIC_PDF_EXTRACTOR_URL || "http://localhost:8081";
+
+export interface ParsedResumeData {
+  success: boolean;
+  data?: {
+    metadata: {
+      filename: string;
+      page_count: number;
+      is_scanned: boolean;
+      ocr_applied: boolean;
+    };
+    key_values: Array<{
+      key: string;
+      value: string;
+      confidence: string;
+    }>;
+    sections: Array<{
+      title: string;
+      content: string;
+      level: number;
+    }>;
+    raw_text: string;
+  };
+  error?: string;
+}
+
+export async function parseResume(file: File): Promise<ParsedResumeData> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await fetch(`${PDF_EXTRACTOR_URL}/extract`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: "Failed to parse resume" }));
+    throw new Error(error.detail || `HTTP ${response.status}`);
+  }
+
+  return response.json();
+}
+
+
+// ============ Analytics API ============
+
+export interface AnalyticsStats {
+  total_applied: number;
+  total_applied_trend: string;
+  interviews: number;
+  interviews_trend: string;
+  offers: number;
+  offers_trend: string;
+  rejections: number;
+  rejections_trend: string;
+}
+
+export interface FunnelStage {
+  stage: string;
+  count: number;
+  percentage: number;
+}
+
+export interface WeeklyActivity {
+  day: string;
+  count: number;
+  height: string;
+}
+
+export interface RecentActivity {
+  company: string;
+  role: string;
+  status: string;
+  date: string;
+}
+
+export interface AnalyticsResponse {
+  stats: AnalyticsStats;
+  funnel: FunnelStage[];
+  weekly_activity: WeeklyActivity[];
+  recent_activity: RecentActivity[];
+}
+
+export async function getAnalytics(): Promise<AnalyticsResponse> {
+  return apiRequest<AnalyticsResponse>("/api/analytics");
+}

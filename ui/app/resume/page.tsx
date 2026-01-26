@@ -1,12 +1,12 @@
 "use client"
 
-import { Navigation } from "@/components/Navigation"
+import { AppNavbar } from "@/components/AppNavbar"
 import { FileText, Hammer, Download, Star } from "lucide-react"
 
 export default function ResumePage() {
-    return (
-        <div className="min-h-screen bg-slate-100">
-            <Navigation />
+	    return (
+	        <div className="min-h-screen bg-slate-100">
+	            <AppNavbar />
             <main className="pt-32 pb-16 max-w-7xl mx-auto px-4">
                 <div className="text-center mb-16 max-w-2xl mx-auto">
                     <div className="inline-flex items-center gap-2 px-4 py-2 bg-green-50 text-green-600 rounded-full text-sm font-medium mb-4">

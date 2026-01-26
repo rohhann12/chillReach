@@ -60,23 +60,31 @@ class JobApplicationWorker:
                 available_slots = self.max_concurrent - len(self.active_tasks)
                 
                 if available_slots <= 0:
-                    logger.debug("[Worker] All slots busy, waiting...")
+                    logger.info("[Worker] All slots busy, waiting...")
                     await asyncio.sleep(self.poll_interval)
                     continue
-                
+
                 # Get next job from Redis
                 job_item = await self.redis_queue.get_next_job()
-                
+
                 if not job_item:
-                    logger.debug("[Worker] No pending jobs, waiting...")
                     await asyncio.sleep(self.poll_interval)
                     continue
-                
+
+                # Log job popped from queue
+                logger.info("=" * 60)
+                logger.info(f"[Worker] 📥 JOB POPPED FROM REDIS QUEUE")
+                logger.info(f"[Worker]    Job ID: {job_item['job_id']}")
+                logger.info(f"[Worker]    User ID: {job_item['user_id']}")
+                logger.info(f"[Worker]    Status: {job_item.get('status', 'unknown')}")
+                logger.info(f"[Worker]    Retry Count: {job_item.get('retry_count', '0')}")
+                logger.info("=" * 60)
+
                 # Start processing job
                 task = asyncio.create_task(self._process_job(job_item))
                 self.active_tasks.add(task)
-                
-                logger.info(f"[Worker] Started processing job {job_item['job_id']} for user {job_item['user_id']} (active: {len(self.active_tasks)}/{self.max_concurrent})")
+
+                logger.info(f"[Worker] 🚀 STARTING FORM FILL for user {job_item['user_id']} (active tasks: {len(self.active_tasks)}/{self.max_concurrent})")
                 
             except Exception as e:
                 logger.error(f"[Worker] Error in main loop: {e}")
@@ -120,22 +128,37 @@ class JobApplicationWorker:
         user_id = job_item['user_id']
         job_id = job_item['job_id']
         
-        logger.info(f"[Worker] Processing job {job_id} for user {user_id}")
-        
+        logger.info("=" * 60)
+        logger.info(f"[Worker] 📋 PROCESSING JOB")
+        logger.info(f"[Worker]    Job ID: {job_id}")
+        logger.info(f"[Worker]    User ID: {user_id}")
+        logger.info("=" * 60)
+
         try:
             # Import here to avoid circular imports
             from form_filler_poc.auto_apply import run_auto_apply_tool
             from form_filler_poc.api import get_memory_store, get_db
-            
+
             # Step 1: Get user profile from ChromaDB
-            logger.info(f"[Worker] Fetching user profile from ChromaDB for user {user_id}")
+            logger.info("-" * 40)
+            logger.info(f"[Worker] 🔍 FETCHING USER DATA FROM CHROMADB")
+            logger.info(f"[Worker]    User ID: {user_id}")
+            logger.info(f"[Worker]    Action: Querying vectorized user profile...")
             memory = get_memory_store()
             user_profile = memory.get_all_user_data(user_id)
-            
+
             if not user_profile or all(not v for v in user_profile.values()):
+                logger.error(f"[Worker] ❌ ChromaDB Query Failed - No profile found for user {user_id}")
                 raise Exception("User profile not found in ChromaDB")
-            
-            logger.info(f"[Worker] User profile loaded: {list(user_profile.keys())} sections")
+
+            # Log detailed profile info from ChromaDB
+            total_fields = sum(len(section_data) for section_data in user_profile.values())
+            logger.info(f"[Worker] ✅ CHROMADB FETCH SUCCESS")
+            logger.info(f"[Worker]    Sections retrieved: {list(user_profile.keys())}")
+            logger.info(f"[Worker]    Total fields: {total_fields}")
+            for section_name, section_data in user_profile.items():
+                logger.info(f"[Worker]    - {section_name}: {len(section_data)} fields")
+            logger.info("-" * 40)
             
             # Step 2: Get job details from database
             logger.info(f"[Worker] Fetching job details for job {job_id}")
@@ -152,11 +175,18 @@ class JobApplicationWorker:
             if not apply_url:
                 raise Exception("Job has no application URL")
             
-            logger.info(f"[Worker] Job details: {company_name} - {apply_url}")
-            
+            logger.info(f"[Worker]    Company: {company_name}")
+            logger.info(f"[Worker]    Apply URL: {apply_url}")
+            logger.info("-" * 40)
+
             # Step 3: Call auto-apply tool
-            logger.info(f"[Worker] Starting auto-apply tool for job {job_id}")
-            
+            logger.info("-" * 40)
+            logger.info(f"[Worker] 🤖 TOOL CALL: AUTO-APPLY")
+            logger.info(f"[Worker]    Job ID: {job_id}")
+            logger.info(f"[Worker]    User ID: {user_id}")
+            logger.info(f"[Worker]    Apply URL: {apply_url}")
+            logger.info(f"[Worker]    Action: Starting browser-use agent for form filling...")
+
             result = await run_auto_apply_tool(
                 user_id=user_id,
                 job_id=job_id,
@@ -164,18 +194,31 @@ class JobApplicationWorker:
                 user_profile=user_profile,
                 job_details=job_dict
             )
-            
-            logger.info(f"[Worker] Auto-apply completed: {result}")
-            
+
+            logger.info(f"[Worker] ✅ TOOL CALL COMPLETED")
+            logger.info(f"[Worker]    Result: {result}")
+            logger.info("-" * 40)
+
             # Step 4: Mark as completed in Redis
+            logger.info(f"[Worker] 📝 Marking job as completed in Redis...")
             await self.redis_queue.mark_completed(user_id, job_id, result)
-            
-            logger.info(f"[Worker] ✓ Successfully completed job {job_id} for user {user_id}")
+
+            logger.info("=" * 60)
+            logger.info(f"[Worker] ✅ JOB COMPLETED SUCCESSFULLY")
+            logger.info(f"[Worker]    Job ID: {job_id}")
+            logger.info(f"[Worker]    User ID: {user_id}")
+            logger.info("=" * 60)
             
         except Exception as e:
-            logger.error(f"[Worker] ✗ Failed to process job {job_id} for user {user_id}: {e}")
+            logger.error("=" * 60)
+            logger.error(f"[Worker] ❌ JOB FAILED")
+            logger.error(f"[Worker]    Job ID: {job_id}")
+            logger.error(f"[Worker]    User ID: {user_id}")
+            logger.error(f"[Worker]    Error: {e}")
+            logger.error("=" * 60)
             logger.exception(e)
-            
+
             # Mark as failed (with retry)
+            logger.info(f"[Worker] 🔄 Marking job as failed in Redis (will retry)...")
             await self.redis_queue.mark_failed(user_id, job_id, str(e), retry=True)
 

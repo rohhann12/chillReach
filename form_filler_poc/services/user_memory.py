@@ -115,6 +115,12 @@ class UserMemoryStore:
             profile_data: Dictionary of field_name -> value pairs
             section: Section name (personal_details, education, work_experience, etc.)
         """
+        logger.info("-" * 50)
+        logger.info(f"[ChromaDB] 📊 VECTORIZING USER DATA")
+        logger.info(f"[ChromaDB]    User ID: {user_id}")
+        logger.info(f"[ChromaDB]    Section: {section}")
+        logger.info(f"[ChromaDB]    Input fields: {len(profile_data)}")
+
         collection = self._get_or_create_collection(user_id, section)
 
         # Flatten nested data if needed
@@ -141,12 +147,19 @@ class UserMemoryStore:
             ids.append(f"{user_id}_{section}_{key}")
 
         if documents:
+            logger.info(f"[ChromaDB]    Creating embeddings for {len(documents)} documents...")
             collection.upsert(
                 documents=documents,
                 metadatas=metadatas,
                 ids=ids
             )
-            logger.info(f"Added {len(documents)} fields for user {user_id} in section {section}")
+            logger.info(f"[ChromaDB] ✅ VECTORIZATION COMPLETE")
+            logger.info(f"[ChromaDB]    Section: {section}")
+            logger.info(f"[ChromaDB]    Documents vectorized: {len(documents)}")
+            logger.info(f"[ChromaDB]    Fields stored: {list(flat_data.keys())[:5]}{'...' if len(flat_data) > 5 else ''}")
+        else:
+            logger.info(f"[ChromaDB]    No data to vectorize for section {section}")
+        logger.info("-" * 50)
 
     def _flatten_dict(self, d: Dict[str, Any], parent_key: str = "") -> Dict[str, str]:
         """Flatten a nested dictionary."""
@@ -171,15 +184,36 @@ class UserMemoryStore:
             profile_json: JSON with sections as top-level keys
                          e.g., {"personal_details": {...}, "education": {...}}
         """
+        logger.info("=" * 60)
+        logger.info(f"[ChromaDB] 🚀 STARTING FULL PROFILE VECTORIZATION")
+        logger.info(f"[ChromaDB]    User ID: {user_id}")
+        logger.info(f"[ChromaDB]    Sections to process: {list(profile_json.keys())}")
+        logger.info(f"[ChromaDB]    Total sections: {len(profile_json)}")
+        logger.info("=" * 60)
+
+        total_fields = 0
+        sections_processed = []
+
         for section, data in profile_json.items():
             if isinstance(data, dict):
                 self.add_user_profile(user_id, data, section=section)
+                total_fields += len(data)
+                sections_processed.append(section)
             elif isinstance(data, list):
                 # Handle list of items (e.g., multiple work experiences)
                 for i, item in enumerate(data):
                     if isinstance(item, dict):
                         self.add_user_profile(user_id, item, section=f"{section}_{i}")
-        logger.info(f"Added complete sectioned profile for user {user_id}")
+                        total_fields += len(item)
+                        sections_processed.append(f"{section}_{i}")
+
+        logger.info("=" * 60)
+        logger.info(f"[ChromaDB] ✅ FULL PROFILE VECTORIZATION COMPLETE")
+        logger.info(f"[ChromaDB]    User ID: {user_id}")
+        logger.info(f"[ChromaDB]    Sections processed: {len(sections_processed)}")
+        logger.info(f"[ChromaDB]    Total fields vectorized: {total_fields}")
+        logger.info(f"[ChromaDB]    Sections: {sections_processed}")
+        logger.info("=" * 60)
 
     def query_user_data(
         self,
@@ -200,10 +234,15 @@ class UserMemoryStore:
         Returns:
             List of matches with field_name, value, section, and distance score
         """
+        logger.info(f"[ChromaDB] 🔍 QUERYING USER DATA")
+        logger.info(f"[ChromaDB]    User ID: {user_id}")
+        logger.info(f"[ChromaDB]    Query: '{field_description}'")
+        logger.info(f"[ChromaDB]    Section filter: {section or 'all sections'}")
+
         matches = []
 
         if user_id not in self._user_collections:
-            logger.warning(f"No data for user {user_id}")
+            logger.warning(f"[ChromaDB] ⚠️ No data found for user {user_id}")
             return []
 
         # Determine which sections to search
@@ -211,6 +250,8 @@ class UserMemoryStore:
             sections_to_search = [section] if section in self._user_collections[user_id] else []
         else:
             sections_to_search = list(self._user_collections[user_id].keys())
+
+        logger.info(f"[ChromaDB]    Searching sections: {sections_to_search}")
 
         for sec in sections_to_search:
             collection = self._user_collections[user_id][sec]
@@ -236,7 +277,14 @@ class UserMemoryStore:
         # Sort by distance (best matches first)
         matches.sort(key=lambda x: x["distance"])
 
-        logger.debug(f"Query '{field_description}' for user {user_id}: {len(matches)} matches")
+        if matches:
+            best_match = matches[0]
+            logger.info(f"[ChromaDB] ✅ QUERY RESULT")
+            logger.info(f"[ChromaDB]    Matches found: {len(matches)}")
+            logger.info(f"[ChromaDB]    Best match: {best_match['field_name']} = '{best_match['value'][:30]}...' (confidence: {best_match['confidence']})")
+        else:
+            logger.info(f"[ChromaDB]    No matches found for '{field_description}'")
+
         return matches[:n_results]
 
     def query_by_section(
@@ -271,7 +319,75 @@ class UserMemoryStore:
 
     def get_all_user_data(self, user_id: str) -> Dict[str, Dict[str, str]]:
         """Get all stored data for a user (organized by section)."""
-        return self._user_data_cache.get(user_id, {}).copy()
+        logger.info(f"[ChromaDB] 📥 FETCHING ALL USER DATA")
+        logger.info(f"[ChromaDB]    User ID: {user_id}")
+
+        # First check cache
+        data = self._user_data_cache.get(user_id, {}).copy()
+
+        if data:
+            total_fields = sum(len(section_data) for section_data in data.values())
+            logger.info(f"[ChromaDB] ✅ DATA RETRIEVED FROM CACHE")
+            logger.info(f"[ChromaDB]    Sections: {list(data.keys())}")
+            logger.info(f"[ChromaDB]    Total fields: {total_fields}")
+            return data
+
+        # Cache is empty - fetch from ChromaDB
+        logger.info(f"[ChromaDB] 🔄 Cache empty, fetching from ChromaDB...")
+        data = self._fetch_user_data_from_chromadb(user_id)
+
+        if data:
+            # Populate the cache for future use
+            self._user_data_cache[user_id] = data
+            total_fields = sum(len(section_data) for section_data in data.values())
+            logger.info(f"[ChromaDB] ✅ DATA RETRIEVED FROM CHROMADB")
+            logger.info(f"[ChromaDB]    Sections: {list(data.keys())}")
+            logger.info(f"[ChromaDB]    Total fields: {total_fields}")
+        else:
+            logger.warning(f"[ChromaDB] ⚠️ No data found for user {user_id}")
+
+        return data
+
+    def _fetch_user_data_from_chromadb(self, user_id: str) -> Dict[str, Dict[str, str]]:
+        """Fetch all user data directly from ChromaDB collections."""
+        data: Dict[str, Dict[str, str]] = {}
+        safe_id = hashlib.md5(user_id.encode()).hexdigest()[:12]
+
+        # Try to find collections for this user across all known sections
+        sections_to_try = SECTIONS + [
+            "disclosures",  # Additional sections that might exist
+        ]
+
+        for section in sections_to_try:
+            collection_name = self._get_collection_name(user_id, section)
+            try:
+                collection = self.client.get_collection(name=collection_name)
+                if collection.count() > 0:
+                    # Fetch all documents from this collection
+                    results = collection.get(
+                        include=["metadatas"]
+                    )
+
+                    if results and results.get("metadatas"):
+                        section_data: Dict[str, str] = {}
+                        for metadata in results["metadatas"]:
+                            field_name = metadata.get("field_name", "")
+                            value = metadata.get("value", "")
+                            if field_name and value:
+                                section_data[field_name] = value
+
+                        if section_data:
+                            data[section] = section_data
+                            # Also populate the collections cache
+                            if user_id not in self._user_collections:
+                                self._user_collections[user_id] = {}
+                            self._user_collections[user_id][section] = collection
+                            logger.info(f"[ChromaDB]    Loaded section '{section}': {len(section_data)} fields")
+            except Exception as e:
+                # Collection doesn't exist for this section, skip
+                continue
+
+        return data
 
     def get_section_data(self, user_id: str, section: str) -> Dict[str, str]:
         """Get all data for a specific section."""

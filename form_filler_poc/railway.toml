@@ -1,0 +1,17 @@
+# Railway Configuration for Form Filler POC
+# This file configures Railway deployment settings
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "uvicorn form_filler_poc.api:app --host 0.0.0.0 --port $PORT"
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 10
+
+# Health check configuration
+[healthcheck]
+path = "/health"
+timeout = 10
+interval = 30

@@ -2,6 +2,20 @@
 version: '3.8'
 
 services:
+  # Redis - job queue storage
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
   # API Server - handles job submission and status
   api:
     build:
@@ -51,3 +65,4 @@ services:
 volumes:
   app_data:
   logs:
+  redis_data:

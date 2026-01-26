@@ -83,7 +83,7 @@ export default function OnboardingPage() {
                   }
                 }}
                 placeholder="Enter your name"
-                className="w-full px-4 py-3 border-2 border-[#6366f1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6366f1] text-lg"
+                className="w-full px-4 py-3 border-2 border-[#6366f1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6366f1] text-lg placeholder:text-black"
                 autoFocus
               />
             </div>
@@ -156,7 +156,7 @@ export default function OnboardingPage() {
                 value={jobTitle}
                 onChange={(e) => setJobTitle(e.target.value)}
                 placeholder="Enter your desired job title"
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6366f1]"
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6366f1] placeholder:text-black"
               />
             </div>
 

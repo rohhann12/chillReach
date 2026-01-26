@@ -145,7 +145,6 @@ async def process_queue(
 
         if not pending:
             if continuous:
-                logger.info("No pending jobs, waiting...")
                 await asyncio.sleep(30)
                 continue
             else:

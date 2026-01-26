@@ -9,7 +9,9 @@ interface ProfileSectionProps {
   isExpanded: boolean
   onToggle: () => void
   showEdit: boolean
+  onEdit?: () => void
   showAdd?: boolean
+  onAdd?: () => void
   children: React.ReactNode
 }
 
@@ -20,7 +22,9 @@ export function ProfileSection({
   isExpanded,
   onToggle,
   showEdit,
+  onEdit,
   showAdd = false,
+  onAdd,
   children,
 }: ProfileSectionProps) {
   const StatusIcon = () => {
@@ -45,12 +49,18 @@ export function ProfileSection({
         </div>
         <div className="flex items-center gap-3">
           {showAdd && (
-            <button className="w-8 h-8 bg-gray-200 rounded-full flex items-center justify-center hover:bg-gray-300 transition-colors">
+            <button
+              onClick={onAdd}
+              className="w-8 h-8 bg-gray-200 rounded-full flex items-center justify-center hover:bg-gray-300 transition-colors"
+            >
               <Plus className="w-4 h-4 text-black" />
             </button>
           )}
           {showEdit && (
-            <button className="text-gray-500 hover:text-gray-700 transition-colors">
+            <button
+              onClick={onEdit}
+              className="text-gray-500 hover:text-gray-700 transition-colors"
+            >
               <Edit className="w-5 h-5" />
             </button>
           )}

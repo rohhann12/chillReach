@@ -4,6 +4,7 @@ Redis-based job application queue manager.
 Handles job queuing, dequeuing, and status tracking using Redis.
 """
 
+import os
 import redis.asyncio as redis
 import json
 import logging
@@ -141,20 +142,29 @@ class RedisJobQueue:
                 if job_id:
                     # Extract user_id from key (queue:{user_id})
                     user_id = queue_key.split(":", 1)[1]
-                    
+
                     # Get job metadata
                     job_key = f"job:{user_id}:{job_id}"
                     job_data = await self.redis_client.hgetall(job_key)
-                    
+
                     if not job_data:
                         logger.warning(f"[RedisQueue] Job metadata not found for {job_key}")
                         continue
-                    
+
                     # Update status to processing
                     await self.redis_client.hset(job_key, "status", "processing")
                     await self.redis_client.hset(job_key, "started_at", datetime.utcnow().isoformat())
 
-                    logger.info(f"[RedisQueue] Popped job {job_id} for user {user_id}")
+                    # Enhanced logging for job pop
+                    logger.info("=" * 50)
+                    logger.info(f"[RedisQueue] 📤 JOB POPPED FROM QUEUE")
+                    logger.info(f"[RedisQueue]    Queue: {queue_key}")
+                    logger.info(f"[RedisQueue]    Job ID: {job_id}")
+                    logger.info(f"[RedisQueue]    User ID: {user_id}")
+                    logger.info(f"[RedisQueue]    Added At: {job_data.get('added_at', 'unknown')}")
+                    logger.info(f"[RedisQueue]    Retry Count: {job_data.get('retry_count', '0')}")
+                    logger.info(f"[RedisQueue]    Status changed: pending -> processing")
+                    logger.info("=" * 50)
 
                     return {
                         "job_id": job_id,
@@ -294,6 +304,8 @@ def get_redis_queue() -> RedisJobQueue:
     """Get or create global RedisJobQueue instance"""
     global _redis_queue
     if _redis_queue is None:
-        _redis_queue = RedisJobQueue()
+        # Get Redis URL from environment, default to localhost for development
+        redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
+        _redis_queue = RedisJobQueue(redis_url=redis_url)
     return _redis_queue
 
