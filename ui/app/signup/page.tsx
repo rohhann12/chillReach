@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { signup } from "@/lib/api"
+import { toast } from "sonner"
 
 export default function Signup() {
   const router = useRouter()
@@ -21,6 +22,7 @@ export default function Signup() {
 
     if (password !== confirmPassword) {
       setError("Passwords do not match")
+      toast.error("Passwords do not match", { description: "Please make sure your passwords match" })
       setLoading(false)
       return
     }
@@ -35,9 +37,12 @@ export default function Signup() {
         email: result.email,
       }))
 
+      toast.success("Account created!", { description: "Welcome to ChillReach" })
       router.push("/onboarding")
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Sign up failed. Please try again.")
+      const errorMessage = err instanceof Error ? err.message : "Sign up failed. Please try again."
+      setError(errorMessage)
+      toast.error("Sign up failed", { description: errorMessage })
     } finally {
       setLoading(false)
     }

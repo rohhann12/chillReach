@@ -37,8 +37,7 @@ export function AppNavbar() {
 		}
 
 		setShowProfileDropdown(false)
-		cookieStore.delete('auth_token')
-		window.location.reload()
+		router.push("/dashboard")
 	}
 
 	const navLinkClass = (href: string) => {

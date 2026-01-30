@@ -326,7 +326,7 @@ export function ProfileOnboarding() {
                       value={formData[field.key] || ""}
                       onChange={(e) => handleInputChange(field.key, e.target.value)}
                       placeholder={field.placeholder}
-                      className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent"
+                      className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent text-gray-900 bg-white placeholder:text-gray-400"
                     />
                   ) : field.type === "textarea" ? (
                     <textarea
@@ -334,13 +334,13 @@ export function ProfileOnboarding() {
                       onChange={(e) => handleInputChange(field.key, e.target.value)}
                       placeholder={field.placeholder}
                       rows={3}
-                      className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent resize-none"
+                      className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent resize-none text-gray-900 bg-white placeholder:text-gray-400"
                     />
                   ) : field.type === "select" ? (
                     <select
                       value={formData[field.key] || ""}
                       onChange={(e) => handleInputChange(field.key, e.target.value)}
-                      className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent bg-white"
+                      className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent bg-white text-gray-900 placeholder:text-gray-400"
                     >
                       <option value="">Select...</option>
                       {field.options?.map(opt => (

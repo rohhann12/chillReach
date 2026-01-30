@@ -4,6 +4,7 @@ import { Navigation } from "@/components/Navigation"
 import { ChevronLeft, Send, Save, PenLine, Mail } from "lucide-react"
 import Link from "next/link"
 import { useState } from "react"
+import { toast } from "sonner"
 
 export default function ComposePage() {
     const [email, setEmail] = useState({
@@ -15,14 +16,25 @@ export default function ComposePage() {
     const [sent, setSent] = useState(false)
 
     const handleSend = () => {
+        if (!email.to || !email.subject || !email.body) {
+            toast.error("Missing fields", { description: "Please fill in all fields before sending" })
+            return
+        }
         setSending(true)
+        toast.loading("Sending message...")
         // Simulate sending
         setTimeout(() => {
             setSending(false)
             setSent(true)
+            toast.dismiss()
+            toast.success("Message sent!", { description: `Email sent to ${email.to}` })
             // Reset after 3 seconds
             setTimeout(() => setSent(false), 3000)
         }, 1500)
+    }
+
+    const handleSaveDraft = () => {
+        toast.success("Draft saved", { description: "Your message has been saved as a draft" })
     }
 
     return (
@@ -60,7 +72,9 @@ export default function ComposePage() {
                             Draft saved
                         </div>
                         <div className="flex gap-3">
-                            <button className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-100 transition-colors">
+                            <button
+                                onClick={handleSaveDraft}
+                                className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-100 transition-colors">
                                 <Save className="w-4 h-4" />
                                 Save Draft
                             </button>
@@ -78,7 +92,7 @@ export default function ComposePage() {
                                     placeholder="recipient@company.com"
                                     value={email.to}
                                     onChange={(e) => setEmail({ ...email, to: e.target.value })}
-                                    className="w-full pl-12 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-black"
+                                    className="w-full pl-12 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-gray-400 text-gray-900 bg-white"
                                 />
                             </div>
                         </div>
@@ -91,7 +105,7 @@ export default function ComposePage() {
                                 placeholder="Enter email subject..."
                                 value={email.subject}
                                 onChange={(e) => setEmail({ ...email, subject: e.target.value })}
-                                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all font-medium placeholder:text-black"
+                                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all font-medium placeholder:text-gray-400 text-gray-900 bg-white"
                             />
                         </div>
 
@@ -103,7 +117,7 @@ export default function ComposePage() {
                                 value={email.body}
                                 onChange={(e) => setEmail({ ...email, body: e.target.value })}
                                 rows={12}
-                                className="w-full px-4 py-4 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none leading-relaxed placeholder:text-black"
+                                className="w-full px-4 py-4 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none leading-relaxed placeholder:text-gray-400 text-gray-900 bg-white"
                             />
                         </div>
 

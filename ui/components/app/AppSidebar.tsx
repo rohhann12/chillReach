@@ -15,7 +15,9 @@ import {
   PanelLeftClose,
   LogOut,
   User,
-  Settings
+  Settings,
+  Mail,
+  FileCode
 } from "lucide-react"
 import { useState, useEffect, useRef } from "react"
 import { logout as apiLogout } from "@/lib/api"
@@ -90,15 +92,16 @@ export function AppSidebar({ collapsed = false, onToggle }: AppSidebarProps) {
     }
     localStorage.removeItem("user")
     setShowUserMenu(false)
-    window.location.href = "/"
+    router.push("/dashboard")
   }
 
   const mainNavItems = [
     { href: "/dashboard", icon: <LayoutDashboard className="w-5 h-5" />, label: "Overview" },
     { href: "/jobs", icon: <Globe className="w-5 h-5" />, label: "Explore Jobs" },
     { href: "/applications", icon: <FileText className="w-5 h-5" />, label: "My Applications" },
-    { href: "/inbox", icon: <MessageSquare className="w-5 h-5" />, label: "Inbox" },
     { href: "/saved", icon: <Bookmark className="w-5 h-5" />, label: "Saved Jobs" },
+    { href: "/cold-emails", icon: <Mail className="w-5 h-5" />, label: "Cold Emails" },
+    { href: "/cold-templates", icon: <FileCode className="w-5 h-5" />, label: "Email Templates" },
   ]
 
   const otherNavItems = [
@@ -135,19 +138,6 @@ export function AppSidebar({ collapsed = false, onToggle }: AppSidebarProps) {
         )}
       </div>
 
-      {/* Search */}
-      {showExpanded && (
-        <div className="px-4 mb-4">
-          <div className="flex items-center gap-2 px-4 py-2.5 bg-gray-100 rounded-xl">
-            <Search className="w-4 h-4 text-gray-400 flex-shrink-0" />
-            <input
-              type="text"
-              placeholder="Search Anything..."
-              className="bg-transparent outline-none text-sm text-gray-700 placeholder-gray-400 w-full"
-            />
-          </div>
-        </div>
-      )}
 
       {/* Main Navigation */}
       <nav className="flex-1 px-4 overflow-y-auto">

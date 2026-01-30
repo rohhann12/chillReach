@@ -43,7 +43,7 @@ import secrets
 import sqlite3
 from pathlib import Path
 from typing import Optional, Dict, Any, List
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from contextlib import contextmanager
 
@@ -82,6 +82,44 @@ async def startup_event():
     """Start the background worker on application startup."""
     global _worker_task, _worker_instance
 
+    # Configuration validation
+    logger.info("")
+    logger.info("=" * 80)
+    logger.info("[API] 🔍 CONFIGURATION CHECK")
+    logger.info("=" * 80)
+    
+    # Check required: GEMINI_API_KEY
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    if not gemini_key:
+        logger.warning("⚠️  GEMINI_API_KEY not set - Form filler will NOT work without this!")
+        logger.warning("   Get it from: https://aistudio.google.com/apikey")
+        logger.warning("   Add to .env: GEMINI_API_KEY=your_key_here")
+    else:
+        logger.info("✅ GEMINI_API_KEY: Configured")
+    
+    # Check optional: Google OAuth
+    google_client_id = os.getenv("GOOGLE_CLIENT_ID")
+    google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
+    if not google_client_id or not google_client_secret:
+        logger.warning("⚠️  Google OAuth not configured - Email OTP extraction will NOT work")
+        logger.warning("   See: GOOGLE_OAUTH_SETUP.md for step-by-step instructions")
+        logger.warning("   Get credentials from: https://console.cloud.google.com/apis/credentials")
+        logger.warning("   Add to .env:")
+        logger.warning("     GOOGLE_CLIENT_ID=your_client_id.apps.googleusercontent.com")
+        logger.warning("     GOOGLE_CLIENT_SECRET=your_client_secret")
+        logger.warning("     GOOGLE_REDIRECT_URI=http://localhost:3000/api/auth/google/callback")
+    else:
+        logger.info("✅ Google OAuth: Configured")
+        logger.info(f"   Client ID: {google_client_id[:30]}...")
+    
+    # Check Redis
+    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
+    logger.info(f"✅ Redis URL: {redis_url}")
+    
+    logger.info("=" * 80)
+    logger.info("")
+    
+    # Start worker
     try:
         redis_queue = get_redis_queue()
         await redis_queue.connect()
@@ -89,12 +127,14 @@ async def startup_event():
         _worker_instance = JobApplicationWorker(redis_queue)
         _worker_task = asyncio.create_task(_worker_instance.start())
 
-        logger.info("=" * 60)
+        logger.info("=" * 80)
         logger.info("[API] 🚀 BACKGROUND WORKER STARTED")
         logger.info("[API]    Redis Queue: Connected")
         logger.info("[API]    Worker: Running")
         logger.info("[API]    Max Concurrent Jobs: 3")
-        logger.info("=" * 60)
+        logger.info("[API]    Browser Mode: VISIBLE (you can watch jobs being processed!)")
+        logger.info("=" * 80)
+        logger.info("")
     except Exception as e:
         logger.error(f"[API] ❌ Failed to start background worker: {e}")
         logger.exception(e)
@@ -149,7 +189,13 @@ app.add_middleware(CookieAuthMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "https://getyouplaced.live",
+        "https://www.getyouplaced.live",
+    ],
     allow_credentials=True,  # Allow cookies
     allow_methods=["*"],
     allow_headers=["*"],
@@ -178,6 +224,57 @@ def get_db():
 def init_db():
     """Initialize database tables."""
     with get_db() as conn:
+        # Check if jobs table exists and has correct schema
+        # If table exists but missing employmentType column, add it
+        try:
+            cursor = conn.execute("PRAGMA table_info(jobs)")
+            columns = [col[1] for col in cursor.fetchall()]
+            
+            # If jobs table exists but missing employmentType, add it
+            if columns and "employmentType" not in columns:
+                logger.info("Adding missing employmentType column to jobs table...")
+                try:
+                    conn.execute("ALTER TABLE jobs ADD COLUMN employmentType TEXT")
+                    conn.commit()
+                    logger.info("✓ Added employmentType column to jobs table")
+                except sqlite3.OperationalError as e:
+                    # Column might already exist or table doesn't exist yet
+                    if "duplicate column" not in str(e).lower():
+                        logger.warning(f"Could not add employmentType column: {e}")
+        except sqlite3.OperationalError:
+            # Table doesn't exist yet, will be created below
+            pass
+
+        # Check if user_selected_jobs table exists and has is_filled column
+        try:
+            cursor = conn.execute("PRAGMA table_info(user_selected_jobs)")
+            columns = [col[1] for col in cursor.fetchall()]
+
+            # If table exists but missing is_filled, add it
+            if columns and "is_filled" not in columns:
+                logger.info("Adding missing is_filled column to user_selected_jobs table...")
+                try:
+                    conn.execute("ALTER TABLE user_selected_jobs ADD COLUMN is_filled INTEGER DEFAULT 0")
+                    conn.commit()
+                    logger.info("✓ Added is_filled column to user_selected_jobs table")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e).lower():
+                        logger.warning(f"Could not add is_filled column: {e}")
+
+            # Also check for filled_at column
+            if columns and "filled_at" not in columns:
+                logger.info("Adding missing filled_at column to user_selected_jobs table...")
+                try:
+                    conn.execute("ALTER TABLE user_selected_jobs ADD COLUMN filled_at TIMESTAMP")
+                    conn.commit()
+                    logger.info("✓ Added filled_at column to user_selected_jobs table")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e).lower():
+                        logger.warning(f"Could not add filled_at column: {e}")
+        except sqlite3.OperationalError:
+            # Table doesn't exist yet, will be created below
+            pass
+
         # Users table
         conn.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -313,6 +410,226 @@ def init_db():
             )
         """)
 
+        # Saved jobs table - for bookmarking jobs for later
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS saved_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                saved_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                notes TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(user_id),
+                FOREIGN KEY (job_id) REFERENCES jobs(id),
+                UNIQUE(user_id, job_id)
+            )
+        """)
+
+        # Agent actions table - tracks all agent actions for debugging/visibility
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS agent_actions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                action_type TEXT NOT NULL,
+                action_data TEXT,
+                field_name TEXT,
+                field_value TEXT,
+                status TEXT,
+                error_message TEXT,
+                page_url TEXT,
+                page_section TEXT,
+                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (job_id) REFERENCES form_filling_jobs(job_id),
+                FOREIGN KEY (user_id) REFERENCES users(user_id)
+            )
+        """)
+
+        # Form field fills table - tracks what agent filled for each application
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS form_field_fills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                field_name TEXT NOT NULL,
+                field_label TEXT,
+                field_type TEXT,
+                filled_value TEXT,
+                source TEXT,
+                confidence TEXT,
+                page_section TEXT,
+                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (job_id) REFERENCES form_filling_jobs(job_id),
+                FOREIGN KEY (user_id) REFERENCES users(user_id)
+            )
+        """)
+
+        # Google OAuth tokens table - for Gmail access
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS google_oauth_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT UNIQUE NOT NULL,
+                access_token TEXT NOT NULL,
+                refresh_token TEXT,
+                token_type TEXT,
+                expires_at TIMESTAMP,
+                scopes TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(user_id)
+            )
+        """)
+
+        # User selected jobs - tracks which jobs users have selected to apply to
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_selected_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                session_id TEXT,
+                is_filled INTEGER DEFAULT 0,
+                selected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                filled_at TIMESTAMP,
+                UNIQUE(user_id, job_id),
+                FOREIGN KEY (user_id) REFERENCES users(user_id),
+                FOREIGN KEY (job_id) REFERENCES jobs(id)
+            )
+        """)
+
+        # Cold email templates table
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS cold_email_templates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(user_id)
+            )
+        """)
+
+        # Cold email contacts table
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS cold_email_contacts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                company TEXT,
+                sector TEXT,
+                email TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(user_id)
+            )
+        """)
+
+        # Cold email send log
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS cold_email_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                contact_id INTEGER NOT NULL,
+                template_id INTEGER NOT NULL,
+                sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                status TEXT DEFAULT 'sent',
+                FOREIGN KEY (user_id) REFERENCES users(user_id),
+                FOREIGN KEY (contact_id) REFERENCES cold_email_contacts(id),
+                FOREIGN KEY (template_id) REFERENCES cold_email_templates(id)
+            )
+        """)
+
+        # Founders table - stores founder contacts for cold email outreach
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS founders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                company TEXT,
+                sector TEXT,
+                linkedin_url TEXT,
+                funding_stage TEXT,
+                location TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # Jobs table - stores job listings from scrapers
+        # Note: Uses camelCase column names to match scraped data format
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS jobs (
+                -- Primary Key
+                id TEXT PRIMARY KEY,
+
+                -- Applicants & Apply
+                applicantsCount INTEGER,
+                applyUrl TEXT,
+
+                -- Benefits
+                benefits_0 TEXT,
+
+                -- Company Address
+                companyAddress_addressCountry TEXT,
+                companyAddress_addressLocality TEXT,
+                companyAddress_addressRegion TEXT,
+                companyAddress_postalCode TEXT,
+                companyAddress_streetAddress TEXT,
+                companyAddress_type TEXT,
+
+                -- Company Information
+                companyDescription TEXT,
+                companyEmployeesCount TEXT,
+                companyLinkedinUrl TEXT,
+                companyLogo TEXT,
+                companyName TEXT,
+                companySlogan TEXT,
+                companyWebsite TEXT,
+
+                -- Job Description
+                descriptionHtml TEXT,
+                descriptionText TEXT,
+
+                -- Employment Details
+                employmentType TEXT,
+
+                -- URLs & Links
+                inputUrl TEXT,
+                link TEXT,
+
+                -- Job Details
+                industries TEXT,
+                jobFunction TEXT,
+                location TEXT,
+                postedAt TEXT,
+                refId TEXT,
+                seniorityLevel TEXT,
+                title TEXT,
+                trackingId TEXT,
+
+                -- Salary Information
+                salary TEXT,
+                salaryInfo_0 TEXT,
+                salaryInfo_1 TEXT,
+
+                -- Job Poster Information
+                jobPosterName TEXT,
+                jobPosterPhoto TEXT,
+                jobPosterProfileUrl TEXT,
+                jobPosterTitle TEXT,
+
+                -- Timestamps
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # Create indexes for jobs table
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_id ON jobs(id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_companyName ON jobs(companyName)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_title ON jobs(title)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_location ON jobs(location)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_postedAt ON jobs(postedAt)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_employmentType ON jobs(employmentType)")
+
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tokens_token ON auth_tokens(token)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_form_filling_jobs_user ON form_filling_jobs(user_id)")
@@ -321,6 +638,20 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_job_applications_user ON job_applications(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_job_applications_status ON job_applications(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_job_applications_applied_at ON job_applications(applied_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_saved_jobs_user ON saved_jobs(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_saved_jobs_saved_at ON saved_jobs(saved_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_actions_job ON agent_actions(job_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_actions_user ON agent_actions(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_actions_timestamp ON agent_actions(timestamp)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_form_field_fills_job ON form_field_fills(job_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_form_field_fills_user ON form_field_fills(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_google_oauth_user ON google_oauth_tokens(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_user_selected_jobs_user ON user_selected_jobs(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_user_selected_jobs_job ON user_selected_jobs(job_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_user_selected_jobs_filled ON user_selected_jobs(is_filled)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cold_email_templates_user ON cold_email_templates(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cold_email_contacts_user ON cold_email_contacts(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cold_email_logs_user ON cold_email_logs(user_id)")
         conn.commit()
     logger.info(f"Database initialized: {DB_PATH}")
 
@@ -426,6 +757,69 @@ class JobResult(BaseModel):
     fields_filled: List[str] = Field(default_factory=list)
     confirmation_detected: bool = False
     error: Optional[str] = None
+
+
+# ============ Cold Email Models ============
+
+class ColdEmailTemplateCreate(BaseModel):
+    """Create a cold email template."""
+    name: str
+    subject: str
+    body: str
+
+
+class ColdEmailTemplateUpdate(BaseModel):
+    """Update a cold email template."""
+    name: Optional[str] = None
+    subject: Optional[str] = None
+    body: Optional[str] = None
+
+
+class ColdEmailTemplate(BaseModel):
+    """Cold email template response."""
+    id: int
+    name: str
+    subject: str
+    body: str
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
+class ColdEmailContactCreate(BaseModel):
+    """Create a cold email contact."""
+    name: str
+    company: Optional[str] = None
+    sector: Optional[str] = None
+    email: str
+
+
+class ColdEmailContact(BaseModel):
+    """Cold email contact response."""
+    id: int
+    name: str
+    company: Optional[str] = None
+    sector: Optional[str] = None
+    email: str
+    created_at: Optional[datetime] = None
+
+
+class SendColdEmailRequest(BaseModel):
+    """Request to send cold emails."""
+    contact_ids: List[int]
+    template_id: int
+
+
+class Founder(BaseModel):
+    """Founder contact for cold email outreach."""
+    id: int
+    name: str
+    email: str
+    company: Optional[str] = None
+    sector: Optional[str] = None
+    linkedin_url: Optional[str] = None
+    funding_stage: Optional[str] = None
+    location: Optional[str] = None
+    created_at: Optional[datetime] = None
 
 
 # ============ Auth Helpers ============
@@ -1223,6 +1617,97 @@ async def list_jobs(
     return {"jobs": jobs, "count": len(jobs)}
 
 
+@app.get("/jobs/{job_id}/actions")
+async def get_job_actions(
+    job_id: str,
+    limit: int = 100,
+    user: Dict = Depends(get_current_user)
+):
+    """Get agent actions for a form filling job - shows what the agent did step by step."""
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        # Verify job belongs to user
+        job = conn.execute(
+            "SELECT job_id FROM form_filling_jobs WHERE job_id = ? AND user_id = ?",
+            (job_id, user_id)
+        ).fetchone()
+
+        if not job:
+            raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+
+        rows = conn.execute(
+            """SELECT id, action_type, action_data, field_name, field_value,
+                      status, error_message, page_url, page_section, timestamp
+               FROM agent_actions
+               WHERE job_id = ? AND user_id = ?
+               ORDER BY timestamp ASC
+               LIMIT ?""",
+            (job_id, user_id, limit)
+        ).fetchall()
+
+    actions = []
+    for row in rows:
+        actions.append({
+            "id": row["id"],
+            "action_type": row["action_type"],
+            "action_data": row["action_data"],
+            "field_name": row["field_name"],
+            "field_value": row["field_value"],
+            "status": row["status"],
+            "error": row["error_message"],
+            "page_url": row["page_url"],
+            "page_section": row["page_section"],
+            "timestamp": row["timestamp"]
+        })
+
+    return {"job_id": job_id, "actions": actions, "count": len(actions)}
+
+
+@app.get("/jobs/{job_id}/filled-fields")
+async def get_job_filled_fields(
+    job_id: str,
+    user: Dict = Depends(get_current_user)
+):
+    """Get all fields filled by the agent for a form filling job."""
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        # Verify job belongs to user
+        job = conn.execute(
+            "SELECT job_id FROM form_filling_jobs WHERE job_id = ? AND user_id = ?",
+            (job_id, user_id)
+        ).fetchone()
+
+        if not job:
+            raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+
+        rows = conn.execute(
+            """SELECT id, field_name, field_label, field_type, filled_value,
+                      source, confidence, page_section, timestamp
+               FROM form_field_fills
+               WHERE job_id = ? AND user_id = ?
+               ORDER BY timestamp ASC""",
+            (job_id, user_id)
+        ).fetchall()
+
+    fields = []
+    for row in rows:
+        fields.append({
+            "id": row["id"],
+            "field_name": row["field_name"],
+            "field_label": row["field_label"],
+            "field_type": row["field_type"],
+            "filled_value": row["filled_value"],
+            "source": row["source"],
+            "confidence": row["confidence"],
+            "page_section": row["page_section"],
+            "timestamp": row["timestamp"]
+        })
+
+    return {"job_id": job_id, "fields": fields, "count": len(fields)}
+
+
 # ============ Background Tasks ============
 
 async def run_form_fill_job(job_id: str, user_id: str, request: FormFillRequest):
@@ -1897,6 +2382,166 @@ async def get_analytics(user: dict = Depends(get_current_user)):
         }
 
 
+# ============ Dashboard Endpoint ============
+
+# Required fields for profile completion calculation
+REQUIRED_PROFILE_FIELDS = [
+    "first_name",
+    "last_name",
+    "email",
+    "phone",
+    "city",
+    "country",
+    "education",
+    "work_experience",
+    "skills"
+]
+
+PROFILE_SUGGESTIONS = {
+    "first_name": "Add your first name to personalize your applications.",
+    "last_name": "Add your last name for a complete profile.",
+    "email": "Add your email so recruiters can reach out with opportunities.",
+    "phone": "Add your phone number so recruiters can contact you directly.",
+    "city": "Add your location to get relevant local job recommendations.",
+    "country": "Add your country to find jobs that match your work authorization.",
+    "education": "Add your education history to showcase your qualifications.",
+    "work_experience": "Add your work experience to highlight your professional background.",
+    "skills": "Add your skills to match with the right job opportunities.",
+    "linkedin": "Add your LinkedIn profile to boost your credibility with recruiters.",
+}
+
+
+@app.get("/api/dashboard")
+async def get_dashboard(user: dict = Depends(get_current_user)):
+    """Get comprehensive dashboard data for the authenticated user."""
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        # ============ Stats ============
+
+        # Forms filled (completed form filling jobs)
+        forms_filled = conn.execute("""
+            SELECT COUNT(*) as count FROM form_filling_jobs
+            WHERE user_id = ? AND status = 'completed'
+        """, (user_id,)).fetchone()["count"]
+
+        # In progress (pending or in_progress form filling jobs)
+        in_progress = conn.execute("""
+            SELECT COUNT(*) as count FROM form_filling_jobs
+            WHERE user_id = ? AND status IN ('pending', 'in_progress')
+        """, (user_id,)).fetchone()["count"]
+
+        # Cold emails sent (from cold_email_logs table)
+        cold_emails_sent = conn.execute("""
+            SELECT COUNT(*) as count FROM cold_email_logs
+            WHERE user_id = ? AND status = 'sent'
+        """, (user_id,)).fetchone()["count"]
+
+        # Offers received
+        offers_received = conn.execute("""
+            SELECT COUNT(*) as count FROM job_applications
+            WHERE user_id = ? AND status = 'offer'
+        """, (user_id,)).fetchone()["count"]
+
+        # ============ Profile Completion ============
+
+        profile = conn.execute("""
+            SELECT * FROM user_profiles WHERE user_id = ?
+        """, (user_id,)).fetchone()
+
+        missing_fields = []
+        filled_count = 0
+
+        if profile:
+            for field in REQUIRED_PROFILE_FIELDS:
+                value = profile[field]
+                # Check if field has a meaningful value
+                if value and value not in ('null', '[]', '{}', ''):
+                    # For JSON array fields, check if there's actual content
+                    if field in ('education', 'work_experience', 'skills'):
+                        try:
+                            import json
+                            parsed = json.loads(value) if isinstance(value, str) else value
+                            if parsed and len(parsed) > 0:
+                                filled_count += 1
+                            else:
+                                missing_fields.append(field)
+                        except:
+                            missing_fields.append(field)
+                    else:
+                        filled_count += 1
+                else:
+                    missing_fields.append(field)
+        else:
+            missing_fields = REQUIRED_PROFILE_FIELDS.copy()
+
+        total_required = len(REQUIRED_PROFILE_FIELDS)
+        percentage = int((filled_count / total_required) * 100) if total_required > 0 else 0
+
+        # Get suggestion for the first missing field
+        suggestion = None
+        if missing_fields:
+            first_missing = missing_fields[0]
+            suggestion = PROFILE_SUGGESTIONS.get(first_missing, f"Complete your {first_missing.replace('_', ' ')} to improve your profile.")
+
+        # ============ Recent Applications ============
+
+        # Get recent applications from form_filling_jobs table, sorted by created_at
+        # Note: jobs table uses camelCase (employmentType), not snake_case
+        recent_apps = conn.execute("""
+            SELECT
+                ff.job_id as id,
+                ff.job_title as title,
+                ff.company,
+                ff.status,
+                ff.created_at,
+                j.employmentType as type,
+                j.location
+            FROM form_filling_jobs ff
+            LEFT JOIN jobs j ON ff.job_id = j.id
+            WHERE ff.user_id = ?
+            ORDER BY ff.created_at DESC
+            LIMIT 6
+        """, (user_id,)).fetchall()
+
+        recent_applications = []
+        for app in recent_apps:
+            # Map status to frontend expected values
+            status_map = {
+                "pending": "Pending",
+                "in_progress": "In Progress",
+                "completed": "Applied",
+                "failed": "Failed"
+            }
+            status = status_map.get(app["status"], "Applied")
+
+            recent_applications.append({
+                "id": app["id"] or str(len(recent_applications)),
+                "title": app["title"] or "Unknown Position",
+                "company": app["company"] or "Unknown Company",
+                "location": app["location"] or "Remote",
+                "type": app["type"] or "Full-time",
+                "experience": "Entry Level",  # Default, can be enhanced
+                "status": status,
+                "created_at": app["created_at"] or datetime.now(timezone.utc).isoformat()
+            })
+
+        return {
+            "stats": {
+                "forms_filled": forms_filled,
+                "in_progress": in_progress,
+                "cold_emails_sent": cold_emails_sent,
+                "offers_received": offers_received
+            },
+            "profile_completion": {
+                "percentage": percentage,
+                "missing_fields": missing_fields,
+                "suggestion": suggestion
+            },
+            "recent_applications": recent_applications
+        }
+
+
 # ============ Application Queue Endpoints ============
 
 class AddToQueueRequest(BaseModel):
@@ -2004,6 +2649,1205 @@ async def get_queue_status(
     except Exception as e:
         logger.error(f"[API] Failed to get queue status: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to get queue status: {str(e)}")
+
+
+# ============ Application Status Update Endpoint ============
+
+class UpdateApplicationStatusRequest(BaseModel):
+    """Request model for updating application status."""
+    status: str = Field(..., description="New status: pending, in_progress, completed, failed")
+
+
+@app.patch("/api/applications/{application_id}/status")
+async def update_application_status(
+    application_id: str,
+    request: UpdateApplicationStatusRequest,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Update the status of a form filling job/application.
+
+    Args:
+        application_id: The application/job ID
+        request: Contains the new status
+        user: Authenticated user from token
+
+    Returns:
+        Success response with updated status
+    """
+    user_id = user["user_id"]
+    valid_statuses = ["pending", "in_progress", "completed", "failed"]
+
+    if request.status not in valid_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status. Must be one of: {', '.join(valid_statuses)}"
+        )
+
+    with get_db() as conn:
+        # Update the form_filling_jobs table
+        result = conn.execute(
+            """UPDATE form_filling_jobs
+               SET status = ?, completed_at = CASE WHEN ? IN ('completed', 'failed') THEN datetime('now') ELSE completed_at END
+               WHERE job_id = ? AND user_id = ?""",
+            (request.status, request.status, application_id, user_id)
+        )
+        conn.commit()
+
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Application not found")
+
+    logger.info(f"Application {application_id} status updated to {request.status} by user {user_id}")
+
+    return {
+        "success": True,
+        "application_id": application_id,
+        "status": request.status,
+        "message": f"Status updated to {request.status}"
+    }
+
+
+@app.get("/api/applications")
+async def get_applications(
+    page: int = 1,
+    page_size: int = 50,
+    status: Optional[str] = None,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get all applications (form filling jobs) for the authenticated user.
+
+    Args:
+        page: Page number (default: 1)
+        page_size: Number of items per page (default: 50)
+        status: Optional filter by status (pending, in_progress, completed, failed)
+        user: Authenticated user from token
+
+    Returns:
+        List of applications with details
+    """
+    user_id = user["user_id"]
+    offset = (page - 1) * page_size
+
+    with get_db() as conn:
+        # Build query with optional status filter
+        base_query = """
+            SELECT job_id, form_url, company, job_title, status,
+                   created_at, started_at, completed_at,
+                   confirmation_detected, error_message, fields_filled, metadata
+            FROM form_filling_jobs
+            WHERE user_id = ?
+        """
+        count_query = "SELECT COUNT(*) FROM form_filling_jobs WHERE user_id = ?"
+        params = [user_id]
+
+        if status:
+            base_query += " AND status = ?"
+            count_query += " AND status = ?"
+            params.append(status)
+
+        # Get total count
+        total = conn.execute(count_query, params).fetchone()[0]
+
+        # Get paginated results
+        base_query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([page_size, offset])
+
+        rows = conn.execute(base_query, params).fetchall()
+
+    applications = []
+    for row in rows:
+        # Parse fields_filled JSON if present
+        filled_fields = []
+        if row["fields_filled"]:
+            try:
+                filled_fields = json.loads(row["fields_filled"])
+            except:
+                pass
+
+        # Determine result based on status and confirmation
+        result = None
+        if row["status"] == "completed":
+            result = "success" if row["confirmation_detected"] else "failure"
+        elif row["status"] == "failed":
+            result = "failure"
+
+        # Format appliedAt time
+        applied_at = None
+        if row["completed_at"]:
+            try:
+                dt = datetime.fromisoformat(row["completed_at"].replace('Z', '+00:00'))
+                applied_at = dt.strftime("%I:%M %p").lstrip("0")
+            except:
+                applied_at = row["completed_at"]
+
+        applications.append({
+            "id": row["job_id"],
+            "title": row["job_title"] or "Unknown Position",
+            "company": row["company"] or "Unknown Company",
+            "location": "Remote",  # Default, could be extracted from metadata
+            "status": row["status"],
+            "result": result,
+            "appliedAt": applied_at,
+            "createdAt": row["created_at"],
+            "form_url": row["form_url"],
+            "error": row["error_message"],
+            "fields_filled_count": len(filled_fields) if isinstance(filled_fields, list) else 0,
+        })
+
+    return {
+        "applications": applications,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": (total + page_size - 1) // page_size
+    }
+
+
+@app.get("/api/applications/recent")
+async def get_recent_applications(
+    limit: int = 6,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get recent applications for dashboard display.
+
+    Args:
+        limit: Number of recent applications to return (default: 6)
+        user: Authenticated user from token
+
+    Returns:
+        List of recent applications
+    """
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT job_id, form_url, company, job_title, status,
+                      created_at, confirmation_detected
+               FROM form_filling_jobs
+               WHERE user_id = ?
+               ORDER BY created_at DESC
+               LIMIT ?""",
+            (user_id, limit)
+        ).fetchall()
+
+    applications = []
+    for row in rows:
+        # Map status to display format
+        status_map = {
+            "pending": "In Progress",
+            "in_progress": "In Progress",
+            "completed": "Applied",
+            "failed": "Rejected"
+        }
+
+        applications.append({
+            "id": row["job_id"],
+            "title": row["job_title"] or "Unknown Position",
+            "company": row["company"] or "Unknown Company",
+            "location": "Remote",
+            "type": "Full-time",
+            "experience": "",
+            "status": status_map.get(row["status"], "In Progress"),
+            "created_at": row["created_at"],
+        })
+
+    return {"applications": applications}
+
+
+@app.get("/api/applications/{application_id}")
+async def get_application_details(
+    application_id: str,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get detailed information about a specific application including filled fields.
+
+    Args:
+        application_id: The application/job ID
+        user: Authenticated user from token
+
+    Returns:
+        Application details with AI-generated content and filled fields
+    """
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        # Get application details
+        app_row = conn.execute(
+            """SELECT job_id, form_url, company, job_title, status,
+                      created_at, started_at, completed_at,
+                      confirmation_detected, error_message, fields_filled, metadata
+               FROM form_filling_jobs
+               WHERE job_id = ? AND user_id = ?""",
+            (application_id, user_id)
+        ).fetchone()
+
+        if not app_row:
+            raise HTTPException(status_code=404, detail="Application not found")
+
+        # Get filled fields from form_field_fills table
+        filled_fields = conn.execute(
+            """SELECT field_name, field_label, field_type, filled_value, source, confidence
+               FROM form_field_fills
+               WHERE job_id = ? AND user_id = ?
+               ORDER BY timestamp""",
+            (application_id, user_id)
+        ).fetchall()
+
+        # Get agent actions for this job
+        actions = conn.execute(
+            """SELECT action_type, field_name, field_value, status, timestamp
+               FROM agent_actions
+               WHERE job_id = ? AND user_id = ?
+               ORDER BY timestamp""",
+            (application_id, user_id)
+        ).fetchall()
+
+    # Build response
+    result = None
+    if app_row["status"] == "completed":
+        result = "success" if app_row["confirmation_detected"] else "failure"
+    elif app_row["status"] == "failed":
+        result = "failure"
+
+    # Format appliedAt time
+    applied_at = None
+    if app_row["completed_at"]:
+        try:
+            dt = datetime.fromisoformat(app_row["completed_at"].replace('Z', '+00:00'))
+            applied_at = dt.strftime("%I:%M %p").lstrip("0")
+        except:
+            applied_at = app_row["completed_at"]
+
+    # Build AI details from filled fields
+    ai_details = {
+        "answers": {},
+        "customizations": []
+    }
+
+    for field in filled_fields:
+        field_name = field["field_label"] or field["field_name"]
+        ai_details["answers"][field_name] = field["filled_value"]
+        if field["source"] == "chromadb":
+            ai_details["customizations"].append(f"Auto-filled {field_name} from profile")
+
+    return {
+        "id": app_row["job_id"],
+        "title": app_row["job_title"] or "Unknown Position",
+        "company": app_row["company"] or "Unknown Company",
+        "location": "Remote",
+        "status": app_row["status"],
+        "result": result,
+        "appliedAt": applied_at,
+        "createdAt": app_row["created_at"],
+        "form_url": app_row["form_url"],
+        "error": app_row["error_message"],
+        "aiGeneratedDetails": ai_details,
+        "filled_fields": [
+            {
+                "field_name": f["field_name"],
+                "field_label": f["field_label"],
+                "field_type": f["field_type"],
+                "filled_value": f["filled_value"],
+                "source": f["source"],
+                "confidence": f["confidence"]
+            }
+            for f in filled_fields
+        ],
+        "actions_count": len(actions)
+    }
+
+
+@app.get("/api/applications/ids")
+async def get_applied_job_ids(
+    filled_only: bool = False,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get all applied job IDs for the authenticated user.
+    Useful for filtering out already-applied jobs from the job listing.
+
+    Args:
+        filled_only: If True, only return jobs where is_filled=1
+        user: Authenticated user from token
+
+    Returns:
+        List of job IDs that user has applied to or selected
+    """
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        # Get jobs from user_selected_jobs (selected for application)
+        if filled_only:
+            query = "SELECT job_id FROM user_selected_jobs WHERE user_id = ? AND is_filled = 1"
+        else:
+            query = "SELECT job_id FROM user_selected_jobs WHERE user_id = ?"
+        rows = conn.execute(query, (user_id,)).fetchall()
+
+        # Also get any jobs from form_filling_jobs that might not be in user_selected_jobs
+        form_rows = conn.execute(
+            "SELECT job_id FROM form_filling_jobs WHERE user_id = ?",
+            (user_id,)
+        ).fetchall()
+
+        # Also get jobs from job_applications table
+        app_rows = conn.execute(
+            "SELECT job_id FROM job_applications WHERE user_id = ?",
+            (user_id,)
+        ).fetchall()
+
+        # Combine all sets of job IDs (ensure all are strings for consistent comparison)
+        job_ids = set(str(row["job_id"]) for row in rows if row["job_id"])
+        job_ids.update(str(row["job_id"]) for row in form_rows if row["job_id"])
+        job_ids.update(str(row["job_id"]) for row in app_rows if row["job_id"])
+
+    return {"job_ids": list(job_ids)}
+
+
+# ============ Saved Jobs Endpoints ============
+
+class SaveJobRequest(BaseModel):
+    """Request model for saving a job."""
+    job_id: str = Field(..., description="Job ID to save")
+    notes: Optional[str] = Field(None, description="Optional notes about the job")
+
+
+class SaveJobResponse(BaseModel):
+    """Response model for saving a job."""
+    success: bool
+    message: str
+    saved_at: Optional[str] = None
+
+
+class SavedJobsListResponse(BaseModel):
+    """Response model for listing saved jobs."""
+    total: int
+    jobs: List[Dict[str, Any]]
+
+
+@app.post("/api/saved-jobs", response_model=SaveJobResponse)
+async def save_job(
+    request: SaveJobRequest,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Save a job to the user's saved jobs list.
+
+    Args:
+        request: Contains job_id and optional notes
+        user: Authenticated user from token
+
+    Returns:
+        SaveJobResponse with success status
+    """
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        # Check if already saved
+        existing = conn.execute(
+            "SELECT 1 FROM saved_jobs WHERE user_id = ? AND job_id = ?",
+            (user_id, request.job_id)
+        ).fetchone()
+
+        if existing:
+            return SaveJobResponse(
+                success=False,
+                message="Job already saved"
+            )
+
+        # Save the job
+        saved_at = datetime.utcnow().isoformat()
+        conn.execute(
+            """INSERT INTO saved_jobs (user_id, job_id, saved_at, notes)
+               VALUES (?, ?, ?, ?)""",
+            (user_id, request.job_id, saved_at, request.notes)
+        )
+        conn.commit()
+
+    logger.info(f"Job {request.job_id} saved for user {user_id}")
+
+    return SaveJobResponse(
+        success=True,
+        message="Job saved successfully",
+        saved_at=saved_at
+    )
+
+
+@app.delete("/api/saved-jobs/{job_id}", response_model=SaveJobResponse)
+async def unsave_job(
+    job_id: str,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Remove a job from the user's saved jobs list.
+
+    Args:
+        job_id: The job ID to unsave
+        user: Authenticated user from token
+
+    Returns:
+        SaveJobResponse with success status
+    """
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        result = conn.execute(
+            "DELETE FROM saved_jobs WHERE user_id = ? AND job_id = ?",
+            (user_id, job_id)
+        )
+        conn.commit()
+
+        if result.rowcount == 0:
+            return SaveJobResponse(
+                success=False,
+                message="Job was not saved"
+            )
+
+    logger.info(f"Job {job_id} unsaved for user {user_id}")
+
+    return SaveJobResponse(
+        success=True,
+        message="Job removed from saved list"
+    )
+
+
+@app.get("/api/saved-jobs", response_model=SavedJobsListResponse)
+async def get_saved_jobs(
+    page: int = 1,
+    page_size: int = 20,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get all saved jobs for the authenticated user.
+
+    Args:
+        page: Page number (default: 1)
+        page_size: Number of jobs per page (default: 20, max: 100)
+        user: Authenticated user from token
+
+    Returns:
+        SavedJobsListResponse with paginated saved jobs
+    """
+    user_id = user["user_id"]
+
+    if page < 1:
+        raise HTTPException(status_code=400, detail="Page must be >= 1")
+    if page_size < 1 or page_size > 100:
+        raise HTTPException(status_code=400, detail="Page size must be between 1 and 100")
+
+    offset = (page - 1) * page_size
+
+    with get_db() as conn:
+        # Get total count
+        total = conn.execute(
+            "SELECT COUNT(*) FROM saved_jobs WHERE user_id = ?",
+            (user_id,)
+        ).fetchone()[0]
+
+        # Get saved jobs with job details
+        rows = conn.execute(
+            """SELECT sj.saved_at, sj.notes, j.*
+               FROM saved_jobs sj
+               JOIN jobs j ON sj.job_id = j.id
+               WHERE sj.user_id = ?
+               ORDER BY sj.saved_at DESC
+               LIMIT ? OFFSET ?""",
+            (user_id, page_size, offset)
+        ).fetchall()
+
+        jobs = []
+        for row in rows:
+            job_dict = dict(row)
+            jobs.append(job_dict)
+
+    return SavedJobsListResponse(
+        total=total,
+        jobs=jobs
+    )
+
+
+@app.get("/api/saved-jobs/check/{job_id}")
+async def check_job_saved(
+    job_id: str,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Check if a specific job is saved by the user.
+
+    Args:
+        job_id: The job ID to check
+        user: Authenticated user from token
+
+    Returns:
+        Object with is_saved boolean
+    """
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT saved_at FROM saved_jobs WHERE user_id = ? AND job_id = ?",
+            (user_id, job_id)
+        ).fetchone()
+
+    return {
+        "is_saved": existing is not None,
+        "saved_at": existing["saved_at"] if existing else None
+    }
+
+
+@app.get("/api/saved-jobs/ids")
+async def get_saved_job_ids(
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get all saved job IDs for the authenticated user.
+    Useful for checking multiple jobs at once.
+
+    Args:
+        user: Authenticated user from token
+
+    Returns:
+        List of saved job IDs
+    """
+    user_id = user["user_id"]
+
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT job_id FROM saved_jobs WHERE user_id = ?",
+            (user_id,)
+        ).fetchall()
+
+    return {
+        "job_ids": [row["job_id"] for row in rows]
+    }
+
+
+# ============ Google OAuth & Email Endpoints ============
+
+@app.get("/api/auth/google/url")
+async def get_google_oauth_url(user: dict = Depends(get_current_user)):
+    """
+    Get the Google OAuth authorization URL.
+
+    The user should be redirected to this URL to authorize Gmail access.
+    After authorization, Google redirects to the callback URL.
+
+    Returns:
+        Object with authorization URL
+    """
+    try:
+        from form_filler_poc.services.google_oauth import GoogleOAuthService
+        oauth = GoogleOAuthService()
+        
+        # Check if credentials are configured
+        if not oauth.client_id or not oauth.client_secret:
+            raise HTTPException(
+                status_code=503,
+                detail="Google OAuth is not configured. Please set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET environment variables. See GOOGLE_OAUTH_SETUP.md for detailed setup instructions."
+            )
+        
+        auth_url = oauth.get_authorization_url(user_id=user["user_id"])
+        return {"url": auth_url}
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/auth/google/callback")
+async def google_oauth_callback(
+    code: str,
+    state: str,
+):
+    """
+    Handle the Google OAuth callback.
+
+    This endpoint is called by Google after the user authorizes.
+    It exchanges the code for tokens and stores them.
+
+    Args:
+        code: Authorization code from Google
+        state: State parameter containing user_id
+
+    Returns:
+        Success message or redirects to frontend
+    """
+    import base64
+
+    try:
+        # Decode state to get user_id
+        state_data = json.loads(base64.urlsafe_b64decode(state + "==").decode())
+        user_id = state_data.get("user_id")
+
+        if not user_id:
+            raise HTTPException(status_code=400, detail="Invalid state: missing user_id")
+
+        from form_filler_poc.services.google_oauth import GoogleOAuthService
+        oauth = GoogleOAuthService()
+        tokens = await oauth.exchange_code(code=code, user_id=user_id)
+
+        return {
+            "success": True,
+            "message": "Google account connected successfully",
+            "scopes": tokens.get("scopes", [])
+        }
+    except Exception as e:
+        logger.error(f"Google OAuth callback failed: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/auth/google/status")
+async def get_google_oauth_status(user: dict = Depends(get_current_user)):
+    """
+    Check if the user has connected their Google account.
+
+    Returns:
+        Object with connected boolean and scopes
+    """
+    try:
+        from form_filler_poc.services.google_oauth import GoogleOAuthService
+        oauth = GoogleOAuthService()
+        
+        # Check if OAuth is configured
+        if not oauth.client_id or not oauth.client_secret:
+            return {
+                "connected": False,
+                "scopes": [],
+                "configured": False,
+                "message": "Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET. See GOOGLE_OAUTH_SETUP.md"
+            }
+        
+        connected = oauth.has_valid_tokens(user["user_id"])
+
+        return {
+            "connected": connected,
+            "scopes": ["gmail.readonly"] if connected else [],
+            "configured": True
+        }
+    except Exception as e:
+        logger.error(f"Failed to check Google OAuth status: {e}")
+        return {
+            "connected": False,
+            "scopes": [],
+            "configured": False,
+            "error": str(e)
+        }
+
+
+@app.delete("/api/auth/google")
+async def revoke_google_oauth(user: dict = Depends(get_current_user)):
+    """
+    Revoke and delete Google OAuth tokens for the user.
+
+    Returns:
+        Success message
+    """
+    try:
+        from form_filler_poc.services.google_oauth import GoogleOAuthService
+        oauth = GoogleOAuthService()
+        await oauth.revoke_tokens(user["user_id"])
+        return {"success": True, "message": "Google account disconnected"}
+    except Exception as e:
+        logger.error(f"Failed to revoke Google OAuth: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/emails")
+async def get_recent_emails(
+    max_results: int = 10,
+    query: Optional[str] = None,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Fetch recent emails from the user's Gmail inbox.
+
+    Requires Google OAuth to be connected.
+
+    Args:
+        max_results: Maximum number of emails to fetch (default: 10)
+        query: Optional Gmail search query (e.g., "from:verify@example.com")
+
+    Returns:
+        List of email summaries
+    """
+    try:
+        from form_filler_poc.services.email_reader import EmailReaderService
+        reader = EmailReaderService()
+        emails = await reader.get_email_summary(
+            user_id=user["user_id"],
+            max_results=min(max_results, 20)  # Cap at 20
+        )
+        return {"emails": emails, "count": len(emails)}
+    except ValueError as e:
+        if "No Google OAuth tokens" in str(e):
+            raise HTTPException(
+                status_code=403,
+                detail="Google account not connected. Please connect your Google account first."
+            )
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        logger.error(f"Failed to fetch emails: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/emails/otp")
+async def find_email_otp(
+    sender_contains: Optional[str] = None,
+    subject_contains: Optional[str] = None,
+    otp_length: int = 6,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Find an OTP code in recent emails.
+
+    Searches the last 5 emails from the past 30 minutes for OTP patterns.
+
+    Args:
+        sender_contains: Filter by sender email containing this string
+        subject_contains: Filter by subject containing this string
+        otp_length: Expected OTP length (default: 6)
+
+    Returns:
+        Object with otp code if found
+    """
+    try:
+        from form_filler_poc.services.email_reader import EmailReaderService
+        reader = EmailReaderService()
+        otp = await reader.find_otp(
+            user_id=user["user_id"],
+            sender_contains=sender_contains,
+            subject_contains=subject_contains,
+            otp_length=otp_length,
+        )
+        return {"found": otp is not None, "otp": otp}
+    except ValueError as e:
+        if "No Google OAuth tokens" in str(e):
+            raise HTTPException(
+                status_code=403,
+                detail="Google account not connected. Please connect your Google account first."
+            )
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        logger.error(f"Failed to find OTP: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/emails/verification-link")
+async def find_verification_link(
+    sender_contains: Optional[str] = None,
+    subject_contains: Optional[str] = None,
+    link_contains: Optional[str] = None,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Find a verification link in recent emails.
+
+    Searches the last 5 emails from the past 30 minutes for verification links.
+
+    Args:
+        sender_contains: Filter by sender email containing this string
+        subject_contains: Filter by subject containing this string
+        link_contains: Filter links containing this string
+
+    Returns:
+        Object with link if found
+    """
+    try:
+        from form_filler_poc.services.email_reader import EmailReaderService
+        reader = EmailReaderService()
+        link = await reader.find_verification_link(
+            user_id=user["user_id"],
+            sender_contains=sender_contains,
+            subject_contains=subject_contains,
+            link_contains=link_contains,
+        )
+        return {"found": link is not None, "link": link}
+    except ValueError as e:
+        if "No Google OAuth tokens" in str(e):
+            raise HTTPException(
+                status_code=403,
+                detail="Google account not connected. Please connect your Google account first."
+            )
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        logger.error(f"Failed to find verification link: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============ Cold Email Endpoints ============
+
+@app.get("/api/cold-templates", response_model=List[ColdEmailTemplate])
+async def get_cold_templates(user: dict = Depends(get_current_user)):
+    """Get all cold email templates for the current user."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            """SELECT id, name, subject, body, created_at, updated_at
+               FROM cold_email_templates WHERE user_id = ? ORDER BY created_at DESC""",
+            (user["user_id"],)
+        )
+        templates = cursor.fetchall()
+        return [
+            ColdEmailTemplate(
+                id=t[0], name=t[1], subject=t[2], body=t[3],
+                created_at=t[4], updated_at=t[5]
+            ) for t in templates
+        ]
+
+
+@app.post("/api/cold-templates", response_model=ColdEmailTemplate)
+async def create_cold_template(
+    template: ColdEmailTemplateCreate,
+    user: dict = Depends(get_current_user)
+):
+    """Create a new cold email template."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            """INSERT INTO cold_email_templates (user_id, name, subject, body)
+               VALUES (?, ?, ?, ?) RETURNING id, created_at, updated_at""",
+            (user["user_id"], template.name, template.subject, template.body)
+        )
+        row = cursor.fetchone()
+        conn.commit()
+        return ColdEmailTemplate(
+            id=row[0], name=template.name, subject=template.subject,
+            body=template.body, created_at=row[1], updated_at=row[2]
+        )
+
+
+@app.put("/api/cold-templates/{template_id}", response_model=ColdEmailTemplate)
+async def update_cold_template(
+    template_id: int,
+    template: ColdEmailTemplateUpdate,
+    user: dict = Depends(get_current_user)
+):
+    """Update a cold email template."""
+    with get_db() as conn:
+        # Check ownership
+        cursor = conn.execute(
+            "SELECT id FROM cold_email_templates WHERE id = ? AND user_id = ?",
+            (template_id, user["user_id"])
+        )
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Template not found")
+
+        updates = []
+        params = []
+        if template.name is not None:
+            updates.append("name = ?")
+            params.append(template.name)
+        if template.subject is not None:
+            updates.append("subject = ?")
+            params.append(template.subject)
+        if template.body is not None:
+            updates.append("body = ?")
+            params.append(template.body)
+
+        if updates:
+            updates.append("updated_at = CURRENT_TIMESTAMP")
+            params.extend([template_id, user["user_id"]])
+            conn.execute(
+                f"UPDATE cold_email_templates SET {', '.join(updates)} WHERE id = ? AND user_id = ?",
+                params
+            )
+            conn.commit()
+
+        cursor = conn.execute(
+            "SELECT id, name, subject, body, created_at, updated_at FROM cold_email_templates WHERE id = ?",
+            (template_id,)
+        )
+        t = cursor.fetchone()
+        return ColdEmailTemplate(
+            id=t[0], name=t[1], subject=t[2], body=t[3],
+            created_at=t[4], updated_at=t[5]
+        )
+
+
+@app.delete("/api/cold-templates/{template_id}")
+async def delete_cold_template(
+    template_id: int,
+    user: dict = Depends(get_current_user)
+):
+    """Delete a cold email template."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            "DELETE FROM cold_email_templates WHERE id = ? AND user_id = ?",
+            (template_id, user["user_id"])
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Template not found")
+        return {"message": "Template deleted"}
+
+
+@app.get("/api/cold-contacts", response_model=List[ColdEmailContact])
+async def get_cold_contacts(user: dict = Depends(get_current_user)):
+    """Get all cold email contacts for the current user."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            """SELECT id, name, company, sector, email, created_at
+               FROM cold_email_contacts WHERE user_id = ? ORDER BY created_at DESC""",
+            (user["user_id"],)
+        )
+        contacts = cursor.fetchall()
+        return [
+            ColdEmailContact(
+                id=c[0], name=c[1], company=c[2], sector=c[3],
+                email=c[4], created_at=c[5]
+            ) for c in contacts
+        ]
+
+
+@app.post("/api/cold-contacts", response_model=ColdEmailContact)
+async def create_cold_contact(
+    contact: ColdEmailContactCreate,
+    user: dict = Depends(get_current_user)
+):
+    """Create a new cold email contact."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            """INSERT INTO cold_email_contacts (user_id, name, company, sector, email)
+               VALUES (?, ?, ?, ?, ?) RETURNING id, created_at""",
+            (user["user_id"], contact.name, contact.company, contact.sector, contact.email)
+        )
+        row = cursor.fetchone()
+        conn.commit()
+        return ColdEmailContact(
+            id=row[0], name=contact.name, company=contact.company,
+            sector=contact.sector, email=contact.email, created_at=row[1]
+        )
+
+
+@app.post("/api/cold-contacts/bulk", response_model=List[ColdEmailContact])
+async def bulk_create_cold_contacts(
+    contacts: List[ColdEmailContactCreate],
+    user: dict = Depends(get_current_user)
+):
+    """Bulk create cold email contacts."""
+    created = []
+    with get_db() as conn:
+        for contact in contacts:
+            cursor = conn.execute(
+                """INSERT INTO cold_email_contacts (user_id, name, company, sector, email)
+                   VALUES (?, ?, ?, ?, ?) RETURNING id, created_at""",
+                (user["user_id"], contact.name, contact.company, contact.sector, contact.email)
+            )
+            row = cursor.fetchone()
+            created.append(ColdEmailContact(
+                id=row[0], name=contact.name, company=contact.company,
+                sector=contact.sector, email=contact.email, created_at=row[1]
+            ))
+        conn.commit()
+    return created
+
+
+@app.delete("/api/cold-contacts/{contact_id}")
+async def delete_cold_contact(
+    contact_id: int,
+    user: dict = Depends(get_current_user)
+):
+    """Delete a cold email contact."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            "DELETE FROM cold_email_contacts WHERE id = ? AND user_id = ?",
+            (contact_id, user["user_id"])
+        )
+        conn.commit()
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Contact not found")
+        return {"message": "Contact deleted"}
+
+
+@app.post("/api/cold-emails/send")
+async def send_cold_emails(
+    request: SendColdEmailRequest,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Send cold emails to selected contacts using a template.
+    This logs the sends - actual email sending would require SMTP/nodemailer integration.
+    """
+    with get_db() as conn:
+        # Get template
+        cursor = conn.execute(
+            "SELECT id, name, subject, body FROM cold_email_templates WHERE id = ? AND user_id = ?",
+            (request.template_id, user["user_id"])
+        )
+        template = cursor.fetchone()
+        if not template:
+            raise HTTPException(status_code=404, detail="Template not found")
+
+        # Get contacts
+        placeholders = ",".join("?" * len(request.contact_ids))
+        cursor = conn.execute(
+            f"SELECT id, name, email FROM cold_email_contacts WHERE id IN ({placeholders}) AND user_id = ?",
+            (*request.contact_ids, user["user_id"])
+        )
+        contacts = cursor.fetchall()
+
+        if len(contacts) != len(request.contact_ids):
+            raise HTTPException(status_code=404, detail="Some contacts not found")
+
+        # Log each email send
+        sent_count = 0
+        for contact in contacts:
+            conn.execute(
+                """INSERT INTO cold_email_logs (user_id, contact_id, template_id, status)
+                   VALUES (?, ?, ?, ?)""",
+                (user["user_id"], contact[0], request.template_id, "sent")
+            )
+            sent_count += 1
+        conn.commit()
+
+        return {
+            "message": f"Logged {sent_count} email(s) for sending",
+            "sent_count": sent_count,
+            "template_name": template[1],
+            "contacts": [{"id": c[0], "name": c[1], "email": c[2]} for c in contacts]
+        }
+
+
+@app.get("/api/cold-emails/stats")
+async def get_cold_email_stats(user: dict = Depends(get_current_user)):
+    """Get cold email statistics for the current user."""
+    with get_db() as conn:
+        cursor = conn.execute(
+            "SELECT COUNT(*) FROM cold_email_logs WHERE user_id = ?",
+            (user["user_id"],)
+        )
+        total_sent = cursor.fetchone()[0]
+
+        cursor = conn.execute(
+            "SELECT COUNT(*) FROM cold_email_templates WHERE user_id = ?",
+            (user["user_id"],)
+        )
+        total_templates = cursor.fetchone()[0]
+
+        cursor = conn.execute(
+            "SELECT COUNT(*) FROM cold_email_contacts WHERE user_id = ?",
+            (user["user_id"],)
+        )
+        total_contacts = cursor.fetchone()[0]
+
+        return {
+            "emails_sent": total_sent,
+            "templates_count": total_templates,
+            "contacts_count": total_contacts
+        }
+
+
+# ============ Founders Endpoints ============
+
+@app.get("/api/founders", response_model=List[Founder])
+async def get_founders(
+    page: int = 1,
+    page_size: int = 50,
+    sector: Optional[str] = None,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Get founders from the database for cold email outreach.
+    Founders are shared across all users (not user-specific).
+    """
+    offset = (page - 1) * page_size
+
+    with get_db() as conn:
+        # Build query with optional sector filter
+        base_query = """
+            SELECT id, name, email, company, sector, linkedin_url, funding_stage, location, created_at
+            FROM founders
+        """
+        params = []
+
+        if sector:
+            base_query += " WHERE sector LIKE ?"
+            params.append(f"%{sector}%")
+
+        base_query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([page_size, offset])
+
+        cursor = conn.execute(base_query, params)
+        rows = cursor.fetchall()
+
+        return [
+            Founder(
+                id=row[0],
+                name=row[1],
+                email=row[2],
+                company=row[3],
+                sector=row[4],
+                linkedin_url=row[5],
+                funding_stage=row[6],
+                location=row[7],
+                created_at=row[8]
+            ) for row in rows
+        ]
+
+
+@app.get("/api/founders/count")
+async def get_founders_count(user: dict = Depends(get_current_user)):
+    """Get total count of founders in the database."""
+    with get_db() as conn:
+        cursor = conn.execute("SELECT COUNT(*) FROM founders")
+        count = cursor.fetchone()[0]
+        return {"count": count}
+
+
+class SendFounderEmailRequest(BaseModel):
+    """Request to send cold emails to founders."""
+    founder_ids: List[int]
+    template_id: int
+
+
+@app.post("/api/cold-emails/send-to-founders")
+async def send_cold_emails_to_founders(
+    request: SendFounderEmailRequest,
+    user: dict = Depends(get_current_user)
+):
+    """
+    Send cold emails to selected founders using a template.
+    This logs the sends - actual email sending would require SMTP integration.
+    """
+    with get_db() as conn:
+        # Get template
+        cursor = conn.execute(
+            "SELECT id, name, subject, body FROM cold_email_templates WHERE id = ? AND user_id = ?",
+            (request.template_id, user["user_id"])
+        )
+        template = cursor.fetchone()
+        if not template:
+            raise HTTPException(status_code=404, detail="Template not found")
+
+        # Get founders
+        placeholders = ",".join("?" * len(request.founder_ids))
+        cursor = conn.execute(
+            f"SELECT id, name, email FROM founders WHERE id IN ({placeholders})",
+            request.founder_ids
+        )
+        founders = cursor.fetchall()
+
+        if len(founders) != len(request.founder_ids):
+            raise HTTPException(status_code=404, detail="Some founders not found")
+
+        # Log each email send (using negative IDs to distinguish from contacts, or we can create a separate log table)
+        # For simplicity, we'll just log with the founder_id as contact_id
+        sent_count = 0
+        for founder in founders:
+            conn.execute(
+                """INSERT INTO cold_email_logs (user_id, contact_id, template_id, status)
+                   VALUES (?, ?, ?, ?)""",
+                (user["user_id"], founder[0], request.template_id, "sent")
+            )
+            sent_count += 1
+        conn.commit()
+
+        return {
+            "message": f"Logged {sent_count} email(s) for sending",
+            "sent_count": sent_count,
+            "template_name": template[1],
+            "founders": [{"id": f[0], "name": f[1], "email": f[2]} for f in founders]
+        }
 
 
 # ============ CLI Entry Point ============

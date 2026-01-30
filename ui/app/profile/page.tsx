@@ -16,8 +16,12 @@ import {
   FileText,
   ChevronRight,
   Loader2,
-  Sparkles
+  Sparkles,
+  Plus,
+  Trash2
 } from "lucide-react"
+import { GoogleOAuthConnect } from "@/components/app/GoogleOAuthConnect"
+import { toast } from "sonner"
 
 // Define profile sections with required/optional status
 interface ProfileSection {
@@ -35,6 +39,14 @@ interface ProfileField {
   required: boolean
   placeholder?: string
   options?: string[]
+}
+
+interface ExperienceEntry {
+  id: string
+  currentRole: string
+  currentCompany: string
+  duration: string
+  description: string
 }
 
 const PROFILE_SECTIONS: ProfileSection[] = [
@@ -116,7 +128,33 @@ interface SectionStatus {
   percentage: number
 }
 
-function calculateSectionStatus(section: ProfileSection, data: Record<string, string>): SectionStatus {
+function calculateSectionStatus(
+  section: ProfileSection,
+  data: Record<string, string>,
+  experiences?: ExperienceEntry[]
+): SectionStatus {
+  // Special handling for experience section
+  if (section.id === "experience" && experiences) {
+    const hasAnyExperience = experiences.some(exp =>
+      exp.currentRole?.trim() || exp.currentCompany?.trim()
+    )
+    const requiredFieldsPerEntry = 2 // currentRole and currentCompany
+    const filledRequiredFields = experiences.reduce((count, exp) => {
+      return count + (exp.currentRole?.trim() ? 1 : 0) + (exp.currentCompany?.trim() ? 1 : 0)
+    }, 0)
+    const totalRequiredFields = experiences.length * requiredFieldsPerEntry
+
+    return {
+      completed: hasAnyExperience ? experiences.length : 0,
+      total: experiences.length,
+      requiredCompleted: filledRequiredFields,
+      requiredTotal: totalRequiredFields,
+      percentage: totalRequiredFields > 0
+        ? Math.round((filledRequiredFields / totalRequiredFields) * 100)
+        : 0
+    }
+  }
+
   const requiredFields = section.fields.filter(f => f.required)
   const requiredCompleted = requiredFields.filter(f => data[f.key]?.trim()).length
 
@@ -136,6 +174,9 @@ function calculateSectionStatus(section: ProfileSection, data: Record<string, st
 
 export default function ProfilePage() {
   const [profileData, setProfileData] = useState<Record<string, string>>({})
+  const [experienceEntries, setExperienceEntries] = useState<ExperienceEntry[]>([
+    { id: '1', currentRole: '', currentCompany: '', duration: '', description: '' }
+  ])
   const [isLoading, setIsLoading] = useState(true)
   const [hasProfile, setHasProfile] = useState(false)
   const [activeSection, setActiveSection] = useState<string | null>(null)
@@ -148,8 +189,11 @@ export default function ProfilePage() {
     async function fetchProfile() {
       try {
         const response = await getProfile()
-        const data = convertApiToFormData(response)
+        const { data, experiences } = convertApiToFormData(response)
         setProfileData(data)
+        if (experiences.length > 0) {
+          setExperienceEntries(experiences)
+        }
         setHasProfile(true)
       } catch (err) {
         const msg = err instanceof Error ? err.message : ""
@@ -164,8 +208,9 @@ export default function ProfilePage() {
   }, [])
 
   // Convert API response to form data format
-  function convertApiToFormData(response: GetProfileResponse): Record<string, string> {
+  function convertApiToFormData(response: GetProfileResponse): { data: Record<string, string>, experiences: ExperienceEntry[] } {
     const data: Record<string, string> = {}
+    const experiences: ExperienceEntry[] = []
     const profile = response.profile
 
     if (profile.personal_details) {
@@ -185,11 +230,16 @@ export default function ProfilePage() {
 
     if (profile.work_experience) {
       const we = profile.work_experience as { entries?: Array<Record<string, string>> }
-      if (we.entries?.[0]) {
-        data.currentRole = we.entries[0].role || ""
-        data.currentCompany = we.entries[0].company || ""
-        data.duration = we.entries[0].duration || ""
-        data.description = we.entries[0].description || ""
+      if (we.entries && we.entries.length > 0) {
+        we.entries.forEach((entry, index) => {
+          experiences.push({
+            id: String(index + 1),
+            currentRole: entry.role || "",
+            currentCompany: entry.company || "",
+            duration: entry.duration || "",
+            description: entry.description || ""
+          })
+        })
       }
     }
 
@@ -220,7 +270,7 @@ export default function ProfilePage() {
       data.noticePeriod = o.notice_period || ""
     }
 
-    return data
+    return { data, experiences }
   }
 
   // Handle resume upload
@@ -277,11 +327,15 @@ export default function ProfilePage() {
 
         setProfileData(newData)
         setHasProfile(true)
+        toast.success("Resume parsed!", { description: "Your profile has been updated with resume data" })
       } else {
         setUploadError(result.error || "Failed to parse resume")
+        toast.error("Failed to parse resume", { description: result.error || "Please try a different file" })
       }
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "Failed to upload resume")
+      const errorMessage = err instanceof Error ? err.message : "Failed to upload resume"
+      setUploadError(errorMessage)
+      toast.error("Upload failed", { description: errorMessage })
     } finally {
       setIsUploading(false)
     }
@@ -290,6 +344,31 @@ export default function ProfilePage() {
   // Handle field change
   const handleFieldChange = (key: string, value: string) => {
     setProfileData(prev => ({ ...prev, [key]: value }))
+  }
+
+  // Handle experience field change
+  const handleExperienceChange = (id: string, field: keyof ExperienceEntry, value: string) => {
+    setExperienceEntries(prev =>
+      prev.map(exp => exp.id === id ? { ...exp, [field]: value } : exp)
+    )
+  }
+
+  // Add new experience entry
+  const addExperienceEntry = () => {
+    const newId = String(Date.now())
+    setExperienceEntries(prev => [
+      ...prev,
+      { id: newId, currentRole: '', currentCompany: '', duration: '', description: '' }
+    ])
+    toast.success("Experience added", { description: "Fill in your work experience details" })
+  }
+
+  // Remove experience entry
+  const removeExperienceEntry = (id: string) => {
+    if (experienceEntries.length > 1) {
+      setExperienceEntries(prev => prev.filter(exp => exp.id !== id))
+      toast.success("Experience removed")
+    }
   }
 
   // Save profile
@@ -309,12 +388,12 @@ export default function ProfilePage() {
           portfolio: profileData.portfolio,
         },
         work_experience: {
-          entries: [{
-            role: profileData.currentRole,
-            company: profileData.currentCompany,
-            duration: profileData.duration,
-            description: profileData.description,
-          }]
+          entries: experienceEntries.map(exp => ({
+            role: exp.currentRole,
+            company: exp.currentCompany,
+            duration: exp.duration,
+            description: exp.description,
+          }))
         },
         education: {
           entries: [{
@@ -339,9 +418,10 @@ export default function ProfilePage() {
 
       await submitProfile(apiData)
       setHasProfile(true)
+      toast.success("Profile saved!", { description: "Your changes have been saved successfully" })
     } catch (err) {
       console.error("Failed to save profile:", err)
-      alert("Failed to save profile. Please try again.")
+      toast.error("Save failed", { description: "Failed to save profile. Please try again." })
     } finally {
       setIsSaving(false)
     }
@@ -353,25 +433,25 @@ export default function ProfilePage() {
     let completedRequired = 0
 
     PROFILE_SECTIONS.filter(s => s.required).forEach(section => {
-      const status = calculateSectionStatus(section, profileData)
+      const status = calculateSectionStatus(section, profileData, experienceEntries)
       totalRequired += status.requiredTotal
       completedRequired += status.requiredCompleted
     })
 
     return totalRequired > 0 ? Math.round((completedRequired / totalRequired) * 100) : 0
-  }, [profileData])
+  }, [profileData, experienceEntries])
 
   // Find the section that needs the most attention
   const getIncompleteRequiredSection = useCallback(() => {
     for (const section of PROFILE_SECTIONS) {
       if (!section.required) continue
-      const status = calculateSectionStatus(section, profileData)
+      const status = calculateSectionStatus(section, profileData, experienceEntries)
       if (status.requiredCompleted < status.requiredTotal) {
         return section.id
       }
     }
     return null
-  }, [profileData])
+  }, [profileData, experienceEntries])
 
   const overallProgress = calculateOverallProgress()
   const incompleteSection = getIncompleteRequiredSection()
@@ -468,7 +548,7 @@ export default function ProfilePage() {
           {/* Section List */}
           <div className="lg:col-span-1 space-y-2">
             {PROFILE_SECTIONS.map(section => {
-              const status = calculateSectionStatus(section, profileData)
+              const status = calculateSectionStatus(section, profileData, experienceEntries)
               const isComplete = section.required
                 ? status.requiredCompleted === status.requiredTotal
                 : status.completed > 0
@@ -515,7 +595,10 @@ export default function ProfilePage() {
                       )}
                     </div>
                     <p className={`text-xs mt-0.5 ${isActive ? "text-gray-300" : "text-gray-500"}`}>
-                      {status.completed}/{status.total} fields filled
+                      {section.id === "experience"
+                        ? `${experienceEntries.length} ${experienceEntries.length === 1 ? 'entry' : 'entries'}`
+                        : `${status.completed}/${status.total} fields filled`
+                      }
                     </p>
                   </div>
                   <ChevronRight className={`w-5 h-5 flex-shrink-0 transition-transform ${
@@ -532,7 +615,7 @@ export default function ProfilePage() {
               <div className="bg-white rounded-2xl p-6 border border-gray-100">
                 {(() => {
                   const section = PROFILE_SECTIONS.find(s => s.id === activeSection)!
-                  const status = calculateSectionStatus(section, profileData)
+                  const status = calculateSectionStatus(section, profileData, experienceEntries)
 
                   return (
                     <>
@@ -557,44 +640,123 @@ export default function ProfilePage() {
                         </div>
                       </div>
 
-                      <div className="space-y-4">
-                        {section.fields.map(field => (
-                          <div key={field.key}>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">
-                              {field.label}
-                              {field.required && <span className="text-red-500 ml-1">*</span>}
-                            </label>
-                            {field.type === "textarea" ? (
-                              <textarea
-                                value={profileData[field.key] || ""}
-                                onChange={(e) => handleFieldChange(field.key, e.target.value)}
-                                placeholder={field.placeholder}
-                                rows={3}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent resize-none"
-                              />
-                            ) : field.type === "select" ? (
-                              <select
-                                value={profileData[field.key] || ""}
-                                onChange={(e) => handleFieldChange(field.key, e.target.value)}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent bg-white"
-                              >
-                                <option value="">Select...</option>
-                                {field.options?.map(opt => (
-                                  <option key={opt} value={opt}>{opt}</option>
-                                ))}
-                              </select>
-                            ) : (
-                              <input
-                                type={field.type}
-                                value={profileData[field.key] || ""}
-                                onChange={(e) => handleFieldChange(field.key, e.target.value)}
-                                placeholder={field.placeholder}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent"
-                              />
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                      {/* Special handling for experience section */}
+                      {section.id === "experience" ? (
+                        <div className="space-y-6">
+                          {experienceEntries.map((experience, index) => (
+                            <div key={experience.id} className="p-4 border border-gray-200 rounded-xl relative">
+                              {experienceEntries.length > 1 && (
+                                <button
+                                  onClick={() => removeExperienceEntry(experience.id)}
+                                  className="absolute top-4 right-4 p-2 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                                  title="Remove this experience"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                              <h4 className="text-sm font-medium text-gray-700 mb-4">
+                                Experience {index + 1}
+                              </h4>
+                              <div className="space-y-4">
+                                <div>
+                                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                                    Job Title <span className="text-red-500 ml-1">*</span>
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={experience.currentRole}
+                                    onChange={(e) => handleExperienceChange(experience.id, 'currentRole', e.target.value)}
+                                    placeholder="Software Engineer"
+                                    className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent placeholder:text-gray-400 text-gray-900 bg-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                                    Company <span className="text-red-500 ml-1">*</span>
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={experience.currentCompany}
+                                    onChange={(e) => handleExperienceChange(experience.id, 'currentCompany', e.target.value)}
+                                    placeholder="Google"
+                                    className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent placeholder:text-gray-400 text-gray-900 bg-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                                    Duration
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={experience.duration}
+                                    onChange={(e) => handleExperienceChange(experience.id, 'duration', e.target.value)}
+                                    placeholder="2020 - Present"
+                                    className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent placeholder:text-gray-400 text-gray-900 bg-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                                    Description
+                                  </label>
+                                  <textarea
+                                    value={experience.description}
+                                    onChange={(e) => handleExperienceChange(experience.id, 'description', e.target.value)}
+                                    placeholder="Describe your responsibilities..."
+                                    rows={3}
+                                    className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent resize-none placeholder:text-gray-400 text-gray-900 bg-white"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                          <button
+                            onClick={addExperienceEntry}
+                            className="w-full py-3 border-2 border-dashed border-gray-300 rounded-xl text-gray-600 hover:border-[#c5f82a] hover:text-[#9bc520] transition-colors flex items-center justify-center gap-2 font-medium"
+                          >
+                            <Plus className="w-5 h-5" />
+                            Add Another Experience
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          {section.fields.map(field => (
+                            <div key={field.key}>
+                              <label className="block text-sm font-medium text-gray-700 mb-1">
+                                {field.label}
+                                {field.required && <span className="text-red-500 ml-1">*</span>}
+                              </label>
+                              {field.type === "textarea" ? (
+                                <textarea
+                                  value={profileData[field.key] || ""}
+                                  onChange={(e) => handleFieldChange(field.key, e.target.value)}
+                                  placeholder={field.placeholder}
+                                  rows={3}
+                                  className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent resize-none placeholder:text-gray-400 text-gray-900 bg-white"
+                                />
+                              ) : field.type === "select" ? (
+                                <select
+                                  value={profileData[field.key] || ""}
+                                  onChange={(e) => handleFieldChange(field.key, e.target.value)}
+                                  className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent bg-white text-gray-900"
+                                >
+                                  <option value="">Select...</option>
+                                  {field.options?.map(opt => (
+                                    <option key={opt} value={opt}>{opt}</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type={field.type}
+                                  value={profileData[field.key] || ""}
+                                  onChange={(e) => handleFieldChange(field.key, e.target.value)}
+                                  placeholder={field.placeholder}
+                                  className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent placeholder:text-gray-400"
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </>
                   )
                 })()}
@@ -621,6 +783,11 @@ export default function ProfilePage() {
                 )}
               </div>
             )}
+          </div>
+
+          {/* Google OAuth Integration */}
+          <div className="mt-6">
+            <GoogleOAuthConnect />
           </div>
         </div>
       </div>

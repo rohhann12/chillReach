@@ -2,6 +2,7 @@
 
 import { X, Sparkles } from "lucide-react"
 import { useState } from "react"
+import { toast } from "sonner"
 
 interface GamifiedQuestionModalProps {
   isOpen: boolean
@@ -60,13 +61,16 @@ export function GamifiedQuestionModal({
           value={value}
           onChange={(e) => setValue(e.target.value)}
           placeholder={placeholder}
-          className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent mb-4"
+          className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent mb-4 text-gray-900 bg-white placeholder:text-gray-400"
           onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
         />
 
         <div className="flex gap-3">
           <button
-            onClick={onClose}
+            onClick={() => {
+              toast("Skipped for now", { description: "You can update this later in your profile" })
+              onClose()
+            }}
             className="flex-1 py-2.5 border border-gray-200 rounded-xl text-gray-600 font-medium hover:bg-gray-50 transition-colors"
           >
             Skip for now

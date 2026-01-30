@@ -85,9 +85,13 @@ class FormFillerWorkflow(Workflow):
         # Initialize auth handler if email provided
         self.auth_handler: Optional[AuthHandler] = None
         if auth_email:
-            credentials = AuthCredentials(email=auth_email, password=auth_password)
+            credentials = AuthCredentials(
+                email=auth_email,
+                password=auth_password,
+                user_id=user_id
+            )
             self.auth_handler = AuthHandler(credentials)
-            logger.info(f"🔐 Auth handler initialized for {auth_email}")
+            logger.info(f"🔐 Auth handler initialized for {auth_email} (user_id: {user_id})")
 
         # Initialize agents (they are also Workflows)
         self.manager = ManagerAgent(llm=self.llm)

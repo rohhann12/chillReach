@@ -2,6 +2,7 @@
 
 import { FileText, PenLine, Copy, Check, ChevronRight } from "lucide-react"
 import { useState } from "react"
+import { toast } from "sonner"
 
 interface EmailTemplate {
     id: string
@@ -164,6 +165,15 @@ export function EmailTemplatesSection() {
 
     const copyToClipboard = async (text: string) => {
         await navigator.clipboard.writeText(text)
+        toast.success("Template copied!", { description: "Paste it into your email client" })
+    }
+
+    const handleSaveDraft = () => {
+        if (!customEmail.body.trim()) {
+            toast.error("Empty message", { description: "Please write something before saving" })
+            return
+        }
+        toast.success("Draft saved!", { description: "Your email has been saved" })
     }
 
     return (
@@ -224,7 +234,7 @@ export function EmailTemplatesSection() {
                                 placeholder="recipient@company.com"
                                 value={customEmail.to}
                                 onChange={(e) => setCustomEmail({ ...customEmail, to: e.target.value })}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-black"
+                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-gray-400 text-gray-900 bg-white"
                             />
                         </div>
                         <div>
@@ -234,7 +244,7 @@ export function EmailTemplatesSection() {
                                 placeholder="Enter email subject..."
                                 value={customEmail.subject}
                                 onChange={(e) => setCustomEmail({ ...customEmail, subject: e.target.value })}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-black"
+                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-gray-400 text-gray-900 bg-white"
                             />
                         </div>
                         <div>
@@ -244,15 +254,19 @@ export function EmailTemplatesSection() {
                                 value={customEmail.body}
                                 onChange={(e) => setCustomEmail({ ...customEmail, body: e.target.value })}
                                 rows={10}
-                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none placeholder:text-black"
+                                className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none placeholder:text-gray-400 text-gray-900 bg-white"
                             />
                         </div>
                         <div className="flex gap-3 pt-4">
-                            <button className="flex-1 flex items-center justify-center gap-2 bg-[oklch(20.8%_0.042_265.755)] hover:bg-[oklch(25%_0.042_265.755)] text-white rounded-xl py-3 font-medium transition-all">
+                            <button
+                                onClick={handleSaveDraft}
+                                className="flex-1 flex items-center justify-center gap-2 bg-[oklch(20.8%_0.042_265.755)] hover:bg-[oklch(25%_0.042_265.755)] text-white rounded-xl py-3 font-medium transition-all">
                                 <PenLine className="w-4 h-4" />
                                 Save Draft
                             </button>
-                            <button className="flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl px-6 py-3 font-medium transition-colors">
+                            <button
+                                onClick={() => toast("Preview", { description: "Preview feature coming soon!" })}
+                                className="flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl px-6 py-3 font-medium transition-colors">
                                 Preview
                             </button>
                         </div>

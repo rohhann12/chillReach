@@ -5,31 +5,16 @@ import { GamifiedQuestionModal } from "@/components/app/GamifiedQuestionModal"
 import { JobDetailModal } from "@/components/JobDetailModal"
 import {
   Search,
-  Filter,
   MapPin,
   Clock,
   Bookmark,
   ChevronLeft,
   ChevronRight,
-  Sparkles,
-  X
+  Sparkles
 } from "lucide-react"
 import { useState, useEffect, useCallback } from "react"
-import { getJobs, saveSelectedJobs, JobData, updateProfile } from "@/lib/api"
-
-const FILTERS = {
-  type: ["Full-time", "Part-time", "Contract", "Internship", "Remote"],
-  experience: ["Entry Level", "Mid Level", "Senior", "Lead", "Executive"],
-  salary: ["$0-50K", "$50K-100K", "$100K-150K", "$150K+"]
-}
-
-const JOB_TABS = [
-  "All Jobs",
-  "For You",
-  "Remote",
-  "New This Week",
-  "Urgently Hiring"
-]
+import { getJobs, saveSelectedJobs, JobData, updateProfile, saveJob, unsaveJob, getSavedJobIds, getAppliedJobIds } from "@/lib/api"
+import { toast } from "sonner"
 
 // Questions to ask for missing profile info
 const PROFILE_QUESTIONS = [
@@ -62,12 +47,13 @@ const PROFILE_QUESTIONS = [
 interface EnhancedJobCardProps {
   job: JobData
   isSelected: boolean
+  isSaved: boolean
   onSelect: () => void
   onClick: () => void
-  onSave: () => void
+  onSaveToggle: () => void
 }
 
-function EnhancedJobCard({ job, isSelected, onSelect, onClick, onSave }: EnhancedJobCardProps) {
+function EnhancedJobCard({ job, isSelected, isSaved, onSelect, onClick, onSaveToggle }: EnhancedJobCardProps) {
   const getLogoColor = (company: string) => {
     const colors = [
       "bg-gradient-to-br from-blue-500 to-blue-600",
@@ -100,19 +86,22 @@ function EnhancedJobCard({ job, isSelected, onSelect, onClick, onSave }: Enhance
               <div className={`w-12 h-12 rounded-xl ${getLogoColor(job.company || "U")} flex items-center justify-center text-white font-bold`}>
                 {(job.company || "U").charAt(0)}
               </div>
-              <div>
-                <h3 className="font-semibold text-gray-900">{job.title}</h3>
-                <p className="text-sm text-gray-500">{job.company || job.companyName || "Unknown"} • {job.location || "Remote"}</p>
+              <div className="min-w-0 flex-1">
+                <h3 className="font-semibold text-gray-900 truncate max-w-[280px]" title={job.title}>{job.title}</h3>
+                <p className="text-sm text-gray-500 truncate">{job.company || job.companyName || "Unknown"} • {job.location || "Remote"}</p>
               </div>
             </div>
             <button
               onClick={(e) => {
                 e.stopPropagation()
-                onSave()
+                onSaveToggle()
               }}
-              className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+              className={`p-2 rounded-lg transition-colors ${
+                isSaved ? "bg-[#c5f82a]/20 hover:bg-[#c5f82a]/30" : "hover:bg-gray-100"
+              }`}
+              title={isSaved ? "Remove from saved" : "Save job"}
             >
-              <Bookmark className="w-5 h-5 text-gray-400" />
+              <Bookmark className={`w-5 h-5 ${isSaved ? "text-gray-900 fill-[#c5f82a]" : "text-gray-400"}`} />
             </button>
           </div>
 
@@ -147,17 +136,11 @@ export default function JobsPage() {
   const [totalJobs, setTotalJobs] = useState(0)
   const [pageSize] = useState(20)
   const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(new Set())
+  const [savedJobIds, setSavedJobIds] = useState<Set<string>>(new Set())
+  const [appliedJobIds, setAppliedJobIds] = useState<Set<string>>(new Set())
   const [applyingJobs, setApplyingJobs] = useState(false)
   const [selectedJobForDetail, setSelectedJobForDetail] = useState<JobData | null>(null)
-  const [activeTab, setActiveTab] = useState("All Jobs")
-
-  const [selectedFilters, setSelectedFilters] = useState({
-    type: [] as string[],
-    experience: [] as string[],
-    salary: [] as string[]
-  })
   const [searchQuery, setSearchQuery] = useState("")
-  const [showFilters, setShowFilters] = useState(false)
 
   // Gamified questions
   const [showQuestion, setShowQuestion] = useState(false)
@@ -183,6 +166,30 @@ export default function JobsPage() {
     }
   }, [loading])
 
+  // Fetch saved and applied job IDs on mount
+  useEffect(() => {
+    const fetchSavedIds = async () => {
+      try {
+        const response = await getSavedJobIds()
+        // Ensure all IDs are strings for consistent comparison
+        setSavedJobIds(new Set(response.job_ids.map(id => String(id))))
+      } catch {
+        // User might not be logged in, ignore
+      }
+    }
+    const fetchAppliedIds = async () => {
+      try {
+        const response = await getAppliedJobIds()
+        // Ensure all IDs are strings for consistent comparison
+        setAppliedJobIds(new Set(response.job_ids.map(id => String(id))))
+      } catch {
+        // User might not be logged in, ignore
+      }
+    }
+    fetchSavedIds()
+    fetchAppliedIds()
+  }, [])
+
   const fetchJobs = useCallback(async () => {
     setLoading(true)
     setError(null)
@@ -191,7 +198,6 @@ export default function JobsPage() {
         page,
         page_size: pageSize,
         title: searchQuery || undefined,
-        employment_type: selectedFilters.type.length > 0 ? selectedFilters.type[0] : undefined,
       })
       setJobs(response.jobs)
       setTotalJobs(response.total)
@@ -200,7 +206,7 @@ export default function JobsPage() {
     } finally {
       setLoading(false)
     }
-  }, [page, pageSize, searchQuery, selectedFilters.type])
+  }, [page, pageSize, searchQuery])
 
   useEffect(() => {
     fetchJobs()
@@ -222,16 +228,61 @@ export default function JobsPage() {
     setSelectedJobForDetail(job)
   }
 
+  const handleSaveToggle = async (jobId: string) => {
+    const isCurrentlySaved = savedJobIds.has(jobId)
+
+    // Optimistically update UI
+    setSavedJobIds(prev => {
+      const next = new Set(prev)
+      if (isCurrentlySaved) {
+        next.delete(jobId)
+      } else {
+        next.add(jobId)
+      }
+      return next
+    })
+
+    try {
+      if (isCurrentlySaved) {
+        await unsaveJob(jobId)
+        toast.success("Job removed from saved")
+      } else {
+        await saveJob(jobId)
+        toast.success("Job saved!", { description: "View it in your saved jobs" })
+      }
+    } catch (error) {
+      // Revert on error
+      setSavedJobIds(prev => {
+        const next = new Set(prev)
+        if (isCurrentlySaved) {
+          next.add(jobId)
+        } else {
+          next.delete(jobId)
+        }
+        return next
+      })
+      toast.error("Failed to save job", { description: "Please try again" })
+      console.error("Failed to toggle save:", error)
+    }
+  }
+
   const handleApplySelected = async () => {
     if (selectedJobIds.size === 0) return
 
     setApplyingJobs(true)
+    const jobCount = selectedJobIds.size
+    toast.loading(`Saving ${jobCount} jobs for application...`)
     try {
-      await saveSelectedJobs(Array.from(selectedJobIds))
+      const jobsToApply = Array.from(selectedJobIds)
+      await saveSelectedJobs(jobsToApply)
+      // Add to applied jobs set to hide them immediately
+      setAppliedJobIds(prev => new Set([...prev, ...jobsToApply]))
       setSelectedJobIds(new Set())
-      alert(`Successfully saved ${selectedJobIds.size} jobs for application!`)
+      toast.dismiss()
+      toast.success(`${jobCount} jobs queued!`, { description: "We'll start applying to them soon" })
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to save selected jobs")
+      toast.dismiss()
+      toast.error("Failed to save jobs", { description: err instanceof Error ? err.message : "Please try again" })
     } finally {
       setApplyingJobs(false)
     }
@@ -246,9 +297,11 @@ export default function JobsPage() {
     // Try to update profile with the answer
     try {
       await updateProfile({ [question.key]: value })
+      toast.success("Profile updated!", { description: "We'll find better matches for you" })
     } catch {
       // Silently fail - we'll still save locally
       localStorage.setItem(`profile_${question.key}`, value)
+      toast.success("Answer saved!")
     }
 
     // Show next question after a delay
@@ -262,28 +315,6 @@ export default function JobsPage() {
   }
 
   const totalPages = Math.ceil(totalJobs / pageSize)
-
-  const toggleFilter = (category: keyof typeof selectedFilters, value: string) => {
-    setSelectedFilters(prev => {
-      const current = prev[category]
-      const updated = current.includes(value)
-        ? current.filter(item => item !== value)
-        : [...current, value]
-      return { ...prev, [category]: updated }
-    })
-    setPage(1)
-  }
-
-  const clearFilters = () => {
-    setSelectedFilters({ type: [], experience: [], salary: [] })
-    setSearchQuery("")
-    setPage(1)
-  }
-
-  const activeFiltersCount =
-    selectedFilters.type.length +
-    selectedFilters.experience.length +
-    selectedFilters.salary.length
 
   return (
     <AppLayout>
@@ -323,121 +354,7 @@ export default function JobsPage() {
               />
             </div>
 
-            {/* Filter Button */}
-            <button
-              onClick={() => setShowFilters(!showFilters)}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl font-medium transition-colors ${
-                showFilters || activeFiltersCount > 0
-                  ? "bg-gray-900 text-white"
-                  : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-              }`}
-            >
-              <Filter className="w-5 h-5" />
-              Filters
-              {activeFiltersCount > 0 && (
-                <span className="px-2 py-0.5 bg-[#c5f82a] text-black text-xs rounded-full">
-                  {activeFiltersCount}
-                </span>
-              )}
-            </button>
           </div>
-
-          {/* Filter Options */}
-          {showFilters && (
-            <div className="mt-4 pt-4 border-t border-gray-100">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="font-medium text-gray-900">Filter by</h3>
-                {activeFiltersCount > 0 && (
-                  <button
-                    onClick={clearFilters}
-                    className="text-sm text-gray-500 hover:text-gray-900 flex items-center gap-1"
-                  >
-                    <X className="w-4 h-4" />
-                    Clear all
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {/* Job Type */}
-                <div>
-                  <h4 className="text-sm font-medium text-gray-500 mb-3">Job Type</h4>
-                  <div className="flex flex-wrap gap-2">
-                    {FILTERS.type.map(type => (
-                      <button
-                        key={type}
-                        onClick={() => toggleFilter("type", type)}
-                        className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
-                          selectedFilters.type.includes(type)
-                            ? "bg-gray-900 text-white"
-                            : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-                        }`}
-                      >
-                        {type}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Experience */}
-                <div>
-                  <h4 className="text-sm font-medium text-gray-500 mb-3">Experience Level</h4>
-                  <div className="flex flex-wrap gap-2">
-                    {FILTERS.experience.map(exp => (
-                      <button
-                        key={exp}
-                        onClick={() => toggleFilter("experience", exp)}
-                        className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
-                          selectedFilters.experience.includes(exp)
-                            ? "bg-gray-900 text-white"
-                            : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-                        }`}
-                      >
-                        {exp}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Salary */}
-                <div>
-                  <h4 className="text-sm font-medium text-gray-500 mb-3">Salary Range</h4>
-                  <div className="flex flex-wrap gap-2">
-                    {FILTERS.salary.map(sal => (
-                      <button
-                        key={sal}
-                        onClick={() => toggleFilter("salary", sal)}
-                        className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
-                          selectedFilters.salary.includes(sal)
-                            ? "bg-gray-900 text-white"
-                            : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-                        }`}
-                      >
-                        {sal}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Job Tabs */}
-        <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-2">
-          {JOB_TABS.map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${
-                activeTab === tab
-                  ? "bg-gray-900 text-white"
-                  : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50"
-              }`}
-            >
-              {tab}
-            </button>
-          ))}
         </div>
 
         {/* Job Listings */}
@@ -456,14 +373,17 @@ export default function JobsPage() {
         ) : jobs.length > 0 ? (
           <>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {jobs.map((job) => (
+              {jobs
+                .filter(job => !appliedJobIds.has(String(job.id)))
+                .map((job) => (
                 <EnhancedJobCard
                   key={job.id}
                   job={job}
                   isSelected={selectedJobIds.has(job.id)}
+                  isSaved={savedJobIds.has(job.id)}
                   onSelect={() => toggleJobSelection(job.id)}
                   onClick={() => handleJobClick(job)}
-                  onSave={() => {}}
+                  onSaveToggle={() => handleSaveToggle(job.id)}
                 />
               ))}
             </div>

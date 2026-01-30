@@ -45,7 +45,7 @@ export function Navigation() {
 		}
 
 		setShowProfileDropdown(false)
-		window.location.href = "/"
+		router.push("/dashboard")
 	}
 
 	return (

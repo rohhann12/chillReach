@@ -101,6 +101,7 @@ class IntegratedFormFiller:
         auth_email: Optional[str] = None,
         auth_password: Optional[str] = None,
         enable_resume_storage: bool = True,
+        job_id: Optional[str] = None,
     ):
         """
         Initialize the integrated form filler.
@@ -113,10 +114,22 @@ class IntegratedFormFiller:
             auth_email: Email for sign-in (if authentication required)
             auth_password: Password for sign-in (optional)
             enable_resume_storage: Whether to enable S3 resume storage
+            job_id: Optional job ID for database logging (if not provided, logging is disabled)
         """
         self.user_id = user_id
         self.model = model
+        self.job_id = job_id
         self.current_url = ""  # Will be set when fill_form is called
+
+        # Initialize database logger for tracking actions
+        self.db_logger = None
+        if job_id:
+            try:
+                from .db_logger import AgentDBLogger
+                self.db_logger = AgentDBLogger(job_id=job_id, user_id=user_id)
+                logger.info(f"Database logging enabled for job {job_id}")
+            except Exception as e:
+                logger.warning(f"Database logging not available: {e}")
 
         # Initialize memory store
         from .user_memory import UserMemoryStore
@@ -125,27 +138,37 @@ class IntegratedFormFiller:
         # Initialize LLM decision layer for fallback logic
         self.decision_layer = LLMDecisionLayer(model=model)
 
-        # Initialize resume storage (S3)
+        # Initialize resume storage (local folder + optional S3)
         self.resume_storage = None
         self._resume_local_path: Optional[str] = None
         if enable_resume_storage:
             try:
                 from .resume_storage import ResumeStorageService
-                import os
-                if os.getenv("RESUME_S3_BUCKET"):
-                    self.resume_storage = ResumeStorageService()
-                    logger.info("Resume storage (S3) initialized")
-                else:
-                    logger.info("Resume storage disabled - RESUME_S3_BUCKET not set")
+                # ResumeStorageService now checks local folder first, then S3
+                self.resume_storage = ResumeStorageService()
+                logger.info("Resume storage initialized (local folder + optional S3)")
             except ImportError as e:
                 logger.warning(f"Resume storage not available: {e}")
+
+        # Initialize email reader for OTP extraction
+        self.email_reader = None
+        try:
+            from .email_reader import EmailReaderService
+            self.email_reader = EmailReaderService()
+            logger.info("Email reader initialized for OTP extraction")
+        except Exception as e:
+            logger.warning(f"Email reader not available: {e}")
 
         # Initialize auth handler if credentials provided
         self.auth_handler: Optional[AuthHandler] = None
         if auth_email:
-            credentials = AuthCredentials(email=auth_email, password=auth_password)
+            credentials = AuthCredentials(
+                email=auth_email,
+                password=auth_password,
+                user_id=user_id
+            )
             self.auth_handler = AuthHandler(credentials)
-            logger.info(f"Auth handler initialized for {auth_email}")
+            logger.info(f"Auth handler initialized for {auth_email} (user_id: {user_id})")
 
         # Load user profile if provided
         if user_profile:
@@ -224,12 +247,13 @@ class IntegratedFormFiller:
                 if results and results[0].get('confidence') in ['high', 'medium']:
                     value = results[0]['value']
                     field_name = results[0]['field_name']
+                    confidence = results[0].get('confidence')
                     filler.filled_fields.append(field_label)
 
                     logger.info(f"[ToolCall] ✅ ChromaDB MATCH FOUND")
                     logger.info(f"[ToolCall]    Matched field: {field_name}")
                     logger.info(f"[ToolCall]    Value: '{value[:50]}...' " if len(str(value)) > 50 else f"[ToolCall]    Value: '{value}'")
-                    logger.info(f"[ToolCall]    Confidence: {results[0].get('confidence')}")
+                    logger.info(f"[ToolCall]    Confidence: {confidence}")
                     logger.info("-" * 40)
 
                     # Structured logging for field fill
@@ -241,8 +265,25 @@ class IntegratedFormFiller:
                         field_name=field_label,
                         field_value=str(value),
                         matched_to=field_name,
-                        confidence=results[0].get('confidence')
+                        confidence=confidence
                     )
+
+                    # Log to database
+                    if filler.db_logger:
+                        filler.db_logger.log_filled_field(
+                            field_name=field_label,
+                            filled_value=str(value),
+                            field_label=field_name,
+                            source="chromadb",
+                            confidence=confidence
+                        )
+                        filler.db_logger.log_action(
+                            action_type="FIELD_FILL",
+                            field_name=field_label,
+                            field_value=str(value),
+                            status="SUCCESS"
+                        )
+
                     return ActionResult(extracted_content=value)
                 else:
                     logger.info(f"[ToolCall] ⚠️ NO MATCH in ChromaDB for '{field_label}'")
@@ -425,6 +466,140 @@ class IntegratedFormFiller:
         # ============ Decision Layer Tools ============
 
         @tools.action(
+            description="Accept all cookies - automatically finds and clicks cookie consent buttons (Accept All, Allow, I Agree, etc.). Use this when you see a cookie popup blocking the page."
+        )
+        async def accept_cookies(
+            browser_session: BrowserSession = None
+        ) -> ActionResult:
+            """
+            Automatically accept cookie consent popups.
+
+            Finds and clicks common cookie consent buttons like:
+            - "Accept All Cookies"
+            - "Allow All"
+            - "I Agree"
+            - "Got It"
+
+            Returns:
+                ActionResult indicating success or failure
+            """
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🍪 accept_cookies")
+
+            try:
+                await filler._auto_accept_cookies(browser_session)
+                logger.info(f"[ToolCall] ✅ Cookie consent accepted")
+                logger.info("-" * 40)
+                return ActionResult(
+                    extracted_content="Cookie consent accepted successfully. You can now proceed with form filling."
+                )
+            except Exception as e:
+                logger.error(f"[ToolCall] ❌ Error accepting cookies: {e}")
+                logger.info("-" * 40)
+                return ActionResult(
+                    extracted_content=f"Failed to accept cookies automatically. Try clicking the consent button manually. Error: {e}"
+                )
+
+        @tools.action(
+            description="Smart click with fallback - when a click action fails (element not found), uses LLM to find alternative elements or actions. Use this for critical clicks like 'Allow', 'Accept', 'Continue' buttons that might have different selectors."
+        )
+        async def smart_click_with_fallback(
+            element_description: str,
+            page_context: str = "",
+            browser_session: BrowserSession = None
+        ) -> ActionResult:
+            """
+            Intelligent click with fallback logic.
+
+            When the primary element is not found, uses LLM Decision Layer to:
+            1. Analyze visible page elements
+            2. Find alternative elements with similar purpose
+            3. Suggest alternative actions (scroll, wait, navigate)
+
+            Args:
+                element_description: What you're trying to click (e.g., "Allow button", "Accept cookies")
+                page_context: Current situation/goal (e.g., "Need to accept cookies to proceed")
+
+            Returns:
+                ActionResult with click success or alternative action suggestion
+            """
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🎯 smart_click_with_fallback")
+            logger.info(f"[ToolCall]    Element: {element_description}")
+            logger.info(f"[ToolCall]    Context: {page_context}")
+
+            try:
+                # First, try to get page elements
+                if not browser_session:
+                    return ActionResult(error="No browser session available")
+
+                page = await browser_session.get_current_page()
+
+                # Get all clickable elements on the page
+                clickable_elements = await page.evaluate("""
+                    () => {
+                        const elements = [];
+                        const clickable = document.querySelectorAll('button, a, [role="button"], [onclick], input[type="button"], input[type="submit"]');
+                        clickable.forEach((el, idx) => {
+                            const text = el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '';
+                            const tag = el.tagName.toLowerCase();
+                            const classes = el.className || '';
+                            const id = el.id || '';
+                            if (text.trim() || id || classes) {
+                                elements.push({
+                                    index: idx,
+                                    tag: tag,
+                                    text: text.trim().substring(0, 100),
+                                    id: id,
+                                    classes: classes,
+                                    visible: el.offsetParent !== null
+                                });
+                            }
+                        });
+                        return elements;
+                    }
+                """)
+
+                logger.info(f"[ToolCall]    Found {len(clickable_elements)} clickable elements")
+                logger.info(f"[ToolCall]    Calling LLM Decision Layer to find best match...")
+
+                # Use LLM Decision Layer to find the best navigation option
+                decision = await filler.decision_layer.find_navigation_option(
+                    page_elements=clickable_elements,
+                    current_situation=f"Looking for: {element_description}. Context: {page_context}",
+                    goal=f"Click on {element_description}"
+                )
+
+                logger.info(f"[ToolCall]    Decision: {decision.action}")
+                logger.info(f"[ToolCall]    Reasoning: {decision.reasoning}")
+                logger.info(f"[ToolCall]    Confidence: {decision.confidence}")
+                logger.info("-" * 40)
+
+                if decision.action == "click" and decision.value:
+                    return ActionResult(
+                        extracted_content=f"FOUND_ALTERNATIVE: Click on '{decision.value}' instead. Reasoning: {decision.reasoning}"
+                    )
+                elif decision.action == "scroll_down":
+                    return ActionResult(
+                        extracted_content=f"SCROLL_NEEDED: Element not visible, scroll down to find it. Reasoning: {decision.reasoning}"
+                    )
+                elif decision.action == "wait":
+                    return ActionResult(
+                        extracted_content=f"WAIT_NEEDED: Element may load soon, wait a few seconds. Reasoning: {decision.reasoning}"
+                    )
+                else:
+                    return ActionResult(
+                        extracted_content=f"NOT_FOUND: Could not find '{element_description}'. Try alternative: {decision.action}. Reasoning: {decision.reasoning}"
+                    )
+
+            except Exception as e:
+                logger.error(f"[ToolCall] ❌ Error in smart_click_with_fallback: {e}")
+                logger.info("-" * 40)
+                return ActionResult(
+                    extracted_content=f"ERROR: Failed to analyze page for '{element_description}'. Try scrolling or waiting."
+                )
+
+        @tools.action(
             description="Get a fallback value when get_field_value returns NOT_FOUND. Uses LLM to infer a reasonable value based on user profile."
         )
         async def get_fallback_value(
@@ -487,6 +662,24 @@ class IntegratedFormFiller:
                         confidence=decision.confidence,
                         reasoning=decision.reasoning[:50]
                     )
+
+                    # Log to database
+                    if filler.db_logger:
+                        filler.db_logger.log_filled_field(
+                            field_name=field_label,
+                            filled_value=decision.value,
+                            field_type=field_type,
+                            source="llm_fallback",
+                            confidence=decision.confidence
+                        )
+                        filler.db_logger.log_action(
+                            action_type="FIELD_FILL_FALLBACK",
+                            field_name=field_label,
+                            field_value=decision.value,
+                            status="SUCCESS",
+                            action_data=f'{{"reasoning": "{decision.reasoning[:100]}"}}'
+                        )
+
                     return ActionResult(extracted_content=decision.value)
                 else:
                     logger.info(f"[ToolCall] ⚠️ No fallback value could be generated")
@@ -758,26 +951,45 @@ After fixing ALL errors, click Save/Continue again."""
             browser_session: BrowserSession = None
         ) -> ActionResult:
             """
-            Fetch the user's resume from S3 storage.
+            Fetch the user's resume from local storage or S3.
+
+            This tool checks the local 'resumes' folder first (fastest), then falls back to S3 if configured.
+            Resume files should be named: {user_id}_resume.pdf, {user_id}.pdf, or any .pdf file.
 
             Call this tool when you encounter a resume upload field.
-            It will download the resume and return the local file path
-            that you can use with the upload_file action.
+            It will return the local file path that you can use with the upload_file action.
 
             Returns:
                 Local file path to the resume, or error if not found
             """
             try:
                 if filler.resume_storage is None:
-                    return ActionResult(
-                        extracted_content="RESUME_NOT_CONFIGURED: Resume storage is not configured. Skip the resume upload field."
-                    )
+                    error_msg = "RESUME_NOT_CONFIGURED: Resume storage is not configured. Skip the resume upload field."
+                    logger.warning(f"[ToolCall] ⚠️ {error_msg}")
+                    
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="RESUME_FETCH",
+                            status="NOT_CONFIGURED",
+                            error_message="Resume storage not initialized"
+                        )
+                    
+                    return ActionResult(extracted_content=error_msg)
+
+                logger.info("-" * 40)
+                logger.info(f"[ToolCall] 🔧 fetch_resume_from_storage")
+                logger.info(f"[ToolCall]    User ID: {user_id}")
+                logger.info(f"[ToolCall]    Action: Checking local folder first, then S3...")
 
                 local_path = await filler.resume_storage.fetch_resume(user_id)
 
                 if local_path:
                     # Store in filler for available_file_paths
                     filler._resume_local_path = local_path
+                    
+                    logger.info(f"[ToolCall] ✅ RESUME FOUND: {local_path}")
+                    logger.info("-" * 40)
+                    
                     log_form_event(
                         event_type="RESUME_FETCH",
                         user_id=user_id,
@@ -785,14 +997,55 @@ After fixing ALL errors, click Save/Continue again."""
                         status="SUCCESS",
                         field_value=local_path
                     )
+                    
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="RESUME_FETCH",
+                            status="SUCCESS",
+                            field_value=local_path
+                        )
+                    
                     return ActionResult(
-                        extracted_content=f"RESUME_READY: {local_path}\n\nUse this file path with the upload_file action to upload the resume."
+                        extracted_content=f"RESUME_READY: {local_path}\n\nUse this file path with the upload_file action to upload the resume. The resume is already available and ready to upload."
                     )
                 else:
-                    return ActionResult(
-                        extracted_content="RESUME_NOT_FOUND: No resume found for this user in storage. Skip the resume upload field and continue with other fields."
+                    # Provide helpful error message
+                    local_folder = filler.resume_storage.local_folder
+                    error_msg = f"""RESUME_NOT_FOUND: No resume found for user {user_id}.
+
+To fix this:
+1. Place a resume PDF file in the '{local_folder}' folder
+2. Name it as: {user_id}_resume.pdf or {user_id}.pdf
+3. Or place any PDF file in the folder (will use the first one found)
+
+Current folder location: {local_folder}
+
+Skip the resume upload field and continue with other fields."""
+                    
+                    logger.warning(f"[ToolCall] ⚠️ {error_msg}")
+                    logger.info("-" * 40)
+                    
+                    log_form_event(
+                        event_type="RESUME_FETCH",
+                        user_id=user_id,
+                        form_url=filler.current_url,
+                        status="NOT_FOUND",
+                        error=f"Resume not found in {local_folder}"
                     )
+                    
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="RESUME_FETCH",
+                            status="NOT_FOUND",
+                            error_message=f"Resume not found for user {user_id}"
+                        )
+                    
+                    return ActionResult(extracted_content=error_msg)
             except Exception as e:
+                error_msg = f"RESUME_ERROR: Failed to fetch resume - {str(e)}\n\nSkip the resume upload field and continue with other fields."
+                logger.error(f"[ToolCall] ❌ {error_msg}")
+                logger.info("-" * 40)
+                
                 log_form_event(
                     event_type="RESUME_FETCH",
                     user_id=user_id,
@@ -800,17 +1053,306 @@ After fixing ALL errors, click Save/Continue again."""
                     status="FAILED",
                     error=str(e)
                 )
-                return ActionResult(
-                    extracted_content=f"RESUME_ERROR: Failed to fetch resume - {str(e)}. Skip the resume upload field."
+                
+                if filler.db_logger:
+                    filler.db_logger.log_action(
+                        action_type="RESUME_FETCH",
+                        status="FAILED",
+                        error_message=str(e)
+                    )
+                
+                return ActionResult(extracted_content=error_msg)
+
+        # Add email reading tool for OTP extraction
+        @tools.action(
+            description="Fetch OTP code from recent emails. Use this when a form asks for a verification code or OTP that was sent to your email. Searches the latest 5-10 emails from the past 30 minutes."
+        )
+        async def fetch_otp_from_email(
+            sender_contains: Optional[str] = None,
+            subject_contains: Optional[str] = None,
+            otp_length: int = 6,
+            browser_session: BrowserSession = None
+        ) -> ActionResult:
+            """
+            Fetch an OTP code from recent emails.
+
+            This tool searches the user's Gmail inbox for OTP codes sent via email.
+            It looks for common OTP patterns in the email body and subject.
+
+            Args:
+                sender_contains: Filter emails by sender (e.g., "noreply@company.com")
+                subject_contains: Filter emails by subject (e.g., "verification")
+                otp_length: Expected OTP length (default: 6 digits)
+
+            Returns:
+                The OTP code if found, or error message if not found or email access not configured
+            """
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🔧 fetch_otp_from_email")
+            logger.info(f"[ToolCall]    User ID: {user_id}")
+            logger.info(f"[ToolCall]    Sender filter: {sender_contains or 'any'}")
+            logger.info(f"[ToolCall]    Subject filter: {subject_contains or 'any'}")
+            logger.info(f"[ToolCall]    OTP length: {otp_length}")
+
+            try:
+                if filler.email_reader is None:
+                    error_msg = "EMAIL_READER_NOT_CONFIGURED: Email reading is not available. Please connect your Google account in settings to enable OTP extraction from emails."
+                    logger.warning(f"[ToolCall] ⚠️ {error_msg}")
+                    
+                    log_form_event(
+                        event_type="OTP_FETCH",
+                        user_id=user_id,
+                        form_url=filler.current_url,
+                        status="NOT_CONFIGURED",
+                        error="Email reader not initialized"
+                    )
+                    
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="OTP_FETCH",
+                            status="FAILED",
+                            error_message="Email reader not configured"
+                        )
+                    
+                    return ActionResult(extracted_content=error_msg)
+
+                # Fetch OTP from emails
+                otp = await filler.email_reader.find_otp(
+                    user_id=user_id,
+                    sender_contains=sender_contains,
+                    subject_contains=subject_contains,
+                    max_emails=10,
+                    otp_length=otp_length
                 )
+
+                if otp:
+                    logger.info(f"[ToolCall] ✅ OTP FOUND: {otp}")
+                    logger.info("-" * 40)
+
+                    log_form_event(
+                        event_type="OTP_FETCH",
+                        user_id=user_id,
+                        form_url=filler.current_url,
+                        status="SUCCESS",
+                        field_value=otp,
+                        sender_filter=sender_contains or "any"
+                    )
+
+                    # Log to database
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="OTP_FETCH",
+                            field_name="otp_code",
+                            field_value=otp,
+                            status="SUCCESS",
+                            action_data=f'{{"sender_filter": "{sender_contains}", "subject_filter": "{subject_contains}", "otp_length": {otp_length}}}'
+                        )
+
+                    return ActionResult(extracted_content=f"OTP_CODE: {otp}\n\nUse this code to fill the verification/OTP field.")
+                else:
+                    error_msg = f"OTP_NOT_FOUND: No OTP code found in recent emails. Searched last 10 emails from past 30 minutes."
+                    if sender_contains:
+                        error_msg += f" Filtered by sender containing: {sender_contains}"
+                    if subject_contains:
+                        error_msg += f" Filtered by subject containing: {subject_contains}"
+                    error_msg += "\n\nYou may need to wait for the email to arrive, or check if the email was sent to a different address."
+
+                    logger.info(f"[ToolCall] ⚠️ {error_msg}")
+                    logger.info("-" * 40)
+
+                    log_form_event(
+                        event_type="OTP_FETCH",
+                        user_id=user_id,
+                        form_url=filler.current_url,
+                        status="NOT_FOUND",
+                        sender_filter=sender_contains or "any"
+                    )
+
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="OTP_FETCH",
+                            status="NOT_FOUND",
+                            error_message="OTP not found in recent emails"
+                        )
+
+                    return ActionResult(extracted_content=error_msg)
+
+            except ValueError as e:
+                # This usually means OAuth tokens not configured
+                error_msg = f"GOOGLE_AUTH_REQUIRED: {str(e)}\n\nPlease connect your Google account in settings to enable email reading for OTP extraction."
+                logger.error(f"[ToolCall] ❌ {error_msg}")
+                logger.info("-" * 40)
+
+                log_form_event(
+                    event_type="OTP_FETCH",
+                    user_id=user_id,
+                    form_url=filler.current_url,
+                    status="AUTH_REQUIRED",
+                    error=str(e)
+                )
+
+                if filler.db_logger:
+                    filler.db_logger.log_action(
+                        action_type="OTP_FETCH",
+                        status="FAILED",
+                        error_message=str(e)
+                    )
+
+                return ActionResult(extracted_content=error_msg)
+            except Exception as e:
+                error_msg = f"OTP_FETCH_ERROR: Failed to fetch OTP from emails - {str(e)}"
+                logger.error(f"[ToolCall] ❌ {error_msg}")
+                logger.info("-" * 40)
+
+                log_form_event(
+                    event_type="OTP_FETCH",
+                    user_id=user_id,
+                    form_url=filler.current_url,
+                    status="ERROR",
+                    error=str(e)
+                )
+
+                if filler.db_logger:
+                    filler.db_logger.log_action(
+                        action_type="OTP_FETCH",
+                        status="FAILED",
+                        error_message=str(e)
+                    )
+
+                return ActionResult(error=str(e))
+
+        # Add tool to fetch recent emails summary
+        @tools.action(
+            description="Fetch summary of recent emails. Use this to check what emails have arrived, find verification links, or see email content. Returns the latest 5-10 emails."
+        )
+        async def fetch_recent_emails(
+            max_results: int = 10,
+            query: Optional[str] = None,
+            browser_session: BrowserSession = None
+        ) -> ActionResult:
+            """
+            Fetch a summary of recent emails from the user's inbox.
+
+            Args:
+                max_results: Maximum number of emails to fetch (default: 10, max: 20)
+                query: Optional Gmail search query (e.g., "from:verify@example.com")
+
+            Returns:
+                Summary of recent emails with sender, subject, date, and snippet
+            """
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🔧 fetch_recent_emails")
+            logger.info(f"[ToolCall]    User ID: {user_id}")
+            logger.info(f"[ToolCall]    Max results: {max_results}")
+            logger.info(f"[ToolCall]    Query: {query or 'none'}")
+
+            try:
+                if filler.email_reader is None:
+                    error_msg = "EMAIL_READER_NOT_CONFIGURED: Email reading is not available. Please connect your Google account in settings."
+                    logger.warning(f"[ToolCall] ⚠️ {error_msg}")
+                    return ActionResult(extracted_content=error_msg)
+
+                # Cap max_results at 20
+                max_results = min(max_results, 20)
+
+                emails = await filler.email_reader.get_email_summary(
+                    user_id=user_id,
+                    max_results=max_results
+                )
+
+                if emails:
+                    summary_lines = [f"Found {len(emails)} recent emails:\n"]
+                    for i, email in enumerate(emails, 1):
+                        summary_lines.append(f"{i}. From: {email['sender']}")
+                        summary_lines.append(f"   Subject: {email['subject']}")
+                        summary_lines.append(f"   Date: {email['date']}")
+                        summary_lines.append(f"   Preview: {email['snippet']}")
+                        summary_lines.append("")
+
+                    logger.info(f"[ToolCall] ✅ Fetched {len(emails)} emails")
+                    logger.info("-" * 40)
+
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="EMAIL_FETCH",
+                            status="SUCCESS",
+                            action_data=f'{{"count": {len(emails)}, "query": "{query}"}}'
+                        )
+
+                    return ActionResult(extracted_content="\n".join(summary_lines))
+                else:
+                    logger.info(f"[ToolCall] ⚠️ No emails found")
+                    logger.info("-" * 40)
+                    return ActionResult(extracted_content="No recent emails found in inbox.")
+
+            except ValueError as e:
+                error_msg = f"GOOGLE_AUTH_REQUIRED: {str(e)}\n\nPlease connect your Google account in settings."
+                logger.error(f"[ToolCall] ❌ {error_msg}")
+                return ActionResult(extracted_content=error_msg)
+            except Exception as e:
+                error_msg = f"EMAIL_FETCH_ERROR: {str(e)}"
+                logger.error(f"[ToolCall] ❌ {error_msg}")
+                return ActionResult(error=str(e))
+
+        # Add Google OAuth status check tool
+        @tools.action(
+            description="Check if Google account is connected for email access. Use this to verify if email reading features (OTP extraction) are available."
+        )
+        async def check_google_auth_status(
+            browser_session: BrowserSession = None
+        ) -> ActionResult:
+            """
+            Check if the user has connected their Google account for email access.
+
+            Returns:
+                Status message indicating if Google account is connected and email features are available
+            """
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🔧 check_google_auth_status")
+            logger.info(f"[ToolCall]    User ID: {user_id}")
+
+            try:
+                from .google_oauth import GoogleOAuthService
+                oauth = GoogleOAuthService()
+                has_tokens = oauth.has_valid_tokens(user_id)
+
+                if has_tokens:
+                    status_msg = "GOOGLE_AUTH_CONNECTED: Google account is connected. Email reading features (OTP extraction) are available."
+                    logger.info(f"[ToolCall] ✅ {status_msg}")
+                    logger.info("-" * 40)
+
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="GOOGLE_AUTH_CHECK",
+                            status="CONNECTED"
+                        )
+
+                    return ActionResult(extracted_content=status_msg)
+                else:
+                    status_msg = "GOOGLE_AUTH_NOT_CONNECTED: Google account is not connected. Email reading features are not available.\n\nTo enable OTP extraction from emails, the user needs to connect their Google account in the settings/profile page."
+                    logger.info(f"[ToolCall] ⚠️ {status_msg}")
+                    logger.info("-" * 40)
+
+                    if filler.db_logger:
+                        filler.db_logger.log_action(
+                            action_type="GOOGLE_AUTH_CHECK",
+                            status="NOT_CONNECTED"
+                        )
+
+                    return ActionResult(extracted_content=status_msg)
+
+            except Exception as e:
+                error_msg = f"GOOGLE_AUTH_CHECK_ERROR: {str(e)}"
+                logger.error(f"[ToolCall] ❌ {error_msg}")
+                return ActionResult(error=str(e))
 
         # Add auth tools if auth handler is configured
         if self.auth_handler:
-            auth_tools = create_auth_tools(self.auth_handler)
+            auth_tools = create_auth_tools(self.auth_handler, email_reader=self.email_reader)
             # Merge auth tools into main tools
             for name, action in auth_tools.registry.actions.items():
                 tools.registry.actions[name] = action
-            logger.info("Auth tools added: get_sign_in_email, get_sign_in_password, etc.")
+            logger.info("Auth tools added: get_sign_in_email, get_sign_in_password, fetch_auth_otp, fetch_auth_verification_link, etc.")
 
         return tools
 
@@ -840,6 +1382,13 @@ MY PROFILE DATA (organized by section):
 {data_str}
 
 MULTI-PAGE FORM INSTRUCTIONS:
+
+0. COOKIE CONSENT (AUTOMATIC):
+   - Cookie consent popups are automatically handled before form filling starts
+   - If you still see a cookie popup during form filling, use accept_cookies()
+   - This will click "Accept All", "Allow", "I Agree" buttons automatically
+   - Common cookie popups: OneTrust, CookieBot, GDPR consent banners
+   - After accepting cookies, proceed with form filling
 
 1. Navigate to the URL if not already there
 
@@ -897,7 +1446,15 @@ MULTI-PAGE FORM INSTRUCTIONS:
       - Simply use upload_file action with the resume file path
       - If upload fails, skip the resume field and continue with other fields
       - DO NOT call fetch_resume_from_storage - resume is already available
-   i) Use mark_page_complete() after filling all fields
+   i) FOR OTP/VERIFICATION CODE FIELDS:
+      - If the form asks for a verification code or OTP sent via email:
+        1. Use fetch_otp_from_email() to get the code from recent emails
+        2. The tool searches the last 10 emails from the past 30 minutes
+        3. You can filter by sender or subject if needed
+        4. Fill the OTP field with the code returned
+        5. If OTP not found, wait a few seconds and try again, or check fetch_recent_emails() to see what emails arrived
+      - Example: fetch_otp_from_email(sender_contains="noreply", otp_length=6)
+   j) Use mark_page_complete() after filling all fields
    j) Look for "Next", "Continue", or "Save & Continue" button
    k) Click it to proceed to the next page
 
@@ -912,18 +1469,32 @@ MULTI-PAGE FORM INSTRUCTIONS:
    - It will suggest what to click or action to take (scroll, wait)
    - This prevents getting stuck on a page
 
-7. ON ERRORS:
+7. WHEN CLICK ACTIONS FAIL (Element Not Found):
+   - If you try to click a button/element and it fails (element not found)
+   - Use smart_click_with_fallback(element_description, page_context)
+   - Examples:
+     * smart_click_with_fallback("Allow button", "Need to accept cookies")
+     * smart_click_with_fallback("Accept cookies", "Cookie consent popup")
+     * smart_click_with_fallback("Continue button", "Need to proceed to next page")
+   - The tool will:
+     * Analyze all clickable elements on the page
+     * Find alternative elements with similar purpose
+     * Suggest scroll/wait if element might load later
+     * Provide reasoning for the suggested action
+   - ALWAYS use this tool when a critical click fails before giving up
+
+8. ON ERRORS:
    - Use recover_from_error() to decide next action
    - Options: RETRY, SKIP, ALTERNATIVE, or ESCALATE
    - Don't give up - always try to continue
 
-8. On the FINAL page:
+9. On the FINAL page:
    - Fill any remaining fields
    - Look for "Submit", "Complete", or "Finish" button
    - Click to submit
    - Call mark_form_submitted()
 
-9. WAIT for confirmation page with "thank you", "success", "submitted" message
+10. WAIT for confirmation page with "thank you", "success", "submitted" message
 
 PAGE SECTION MAPPING:
 - Personal/Contact page → section="personal_details" or "contact"
@@ -1118,24 +1689,174 @@ If you encounter a SIGN-IN / LOGIN page:
    - Look for "Sign In", "Login", "Email", "Password" fields
    - Use detect_login_page() if unsure
 
-2. ENTER EMAIL:
+2. CHECK FOR GOOGLE SIGN-IN OPTION:
+   - Look for "Sign in with Google" or "Continue with Google" button
+   - If present, click it to use Google OAuth (faster and more reliable)
+   - Wait for Google OAuth redirect and callback to complete
+   - Once redirected back, you should be logged in
+
+3. ENTER EMAIL (if no Google sign-in):
    - Call get_sign_in_email() to get the email address
    - Fill it in the email/username field
    - Click "Next", "Continue", or "Sign In"
 
-3. HANDLE PASSWORD (if asked):
+4. HANDLE PASSWORD (if asked):
    - Call get_sign_in_password() to get the password
    - Fill it in the password field and submit
 
-4. CONFIRM SUCCESS:
+5. HANDLE OTP/VERIFICATION (if asked):
+   - If form asks for verification code sent via email:
+     a) Use fetch_otp_from_email() to get the code
+     b) Fill the OTP field with the code
+     c) If not found, wait a few seconds and try again
+   - If form asks to click verification link in email:
+     a) Use fetch_recent_emails() to find the email
+     b) Look for verification link in the email content
+     c) Navigate to the link or extract the code from the link
+
+6. CONFIRM SUCCESS:
    - Once logged in, call mark_auth_success()
    - Then continue to the job application form
 
 Email for sign-in: {self.auth_handler.get_email()}
 """
             return task + auth_section
+        
+        # Add Google OAuth and email instructions even if no auth handler
+        google_section = """
+GOOGLE SIGN-IN & EMAIL ACCESS:
+
+1. GOOGLE SIGN-IN:
+   - If you see "Sign in with Google" or "Continue with Google" button, click it
+   - This uses OAuth and is often faster than email/password
+   - Wait for the OAuth flow to complete (redirects to Google and back)
+
+2. EMAIL VERIFICATION & OTP:
+   - If form asks for verification code/OTP sent via email:
+     * Use fetch_otp_from_email() to automatically extract the code
+     * The tool searches recent emails (last 10 from past 30 minutes)
+     * You can filter by sender: fetch_otp_from_email(sender_contains="company.com")
+   - If OTP not found immediately, wait 5-10 seconds and try again
+   - Use check_google_auth_status() to verify email access is configured
+
+3. VERIFICATION LINKS:
+   - If form asks to click a link in email:
+     * Use fetch_recent_emails() to see recent emails
+     * Look for verification/confirmation emails
+     * Extract the link from email content and navigate to it
+"""
+        return task + google_section
 
         return task
+
+    async def _auto_accept_cookies(self, browser: Browser) -> None:
+        """
+        Automatically accept all cookie consent popups.
+
+        This method:
+        1. Detects common cookie consent patterns
+        2. Clicks "Accept All", "Allow All", "I Agree" buttons
+        3. Handles multiple cookie consent frameworks (OneTrust, CookieBot, etc.)
+        4. Uses JavaScript to find and click consent buttons
+
+        Args:
+            browser: Browser instance
+        """
+        try:
+            page = await browser.get_current_page()
+
+            # Wait a moment for cookie popups to appear
+            await asyncio.sleep(2)
+
+            # JavaScript to find and click cookie consent buttons
+            cookie_accept_script = """
+            (async () => {
+                // Common cookie consent button selectors and text patterns
+                const acceptPatterns = [
+                    // Text patterns (case-insensitive)
+                    'accept all',
+                    'accept cookies',
+                    'allow all',
+                    'allow cookies',
+                    'agree',
+                    'i agree',
+                    'got it',
+                    'ok',
+                    'consent',
+                    'continue',
+                    'yes',
+                    'enable all'
+                ];
+
+                // Common CSS selectors for cookie consent buttons
+                const selectors = [
+                    // Generic button selectors
+                    'button',
+                    'a[role="button"]',
+                    '[role="button"]',
+                    'div[role="button"]',
+
+                    // Common cookie consent framework selectors
+                    '#onetrust-accept-btn-handler',  // OneTrust
+                    '.onetrust-close-btn-handler',
+                    '[id*="accept"]',
+                    '[id*="consent"]',
+                    '[class*="accept"]',
+                    '[class*="consent"]',
+                    '[class*="cookie"]',
+                    '[data-testid*="accept"]',
+                    '[data-testid*="consent"]',
+
+                    // CookieBot
+                    '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll',
+                    '#CybotCookiebotDialogBodyButtonAccept',
+
+                    // Cookie Notice
+                    '.cn-accept-cookie',
+                    '.cookie-notice-accept',
+
+                    // GDPR Cookie Consent
+                    '.gdpr-accept',
+                    '.gdpr-consent-accept'
+                ];
+
+                let clicked = false;
+
+                // Try specific selectors first (most reliable)
+                for (const selector of selectors) {
+                    const elements = document.querySelectorAll(selector);
+                    for (const el of elements) {
+                        if (!el.offsetParent) continue; // Skip hidden elements
+
+                        const text = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').toLowerCase();
+
+                        // Check if text matches accept patterns
+                        const matches = acceptPatterns.some(pattern => text.includes(pattern));
+
+                        if (matches) {
+                            console.log('Clicking cookie consent button:', el);
+                            el.click();
+                            clicked = true;
+                            await new Promise(resolve => setTimeout(resolve, 500));
+                            break;
+                        }
+                    }
+                    if (clicked) break;
+                }
+
+                return clicked ? 'Cookie consent accepted' : 'No cookie consent found';
+            })();
+            """
+
+            result = await page.evaluate(cookie_accept_script)
+            logger.info(f"[FormFiller]    Cookie consent result: {result}")
+
+            # Wait for any animations/transitions
+            await asyncio.sleep(1)
+
+        except Exception as e:
+            logger.warning(f"[FormFiller]    Cookie auto-accept error: {e}")
+            # Non-critical error, continue anyway
 
     async def fill_form(
         self,
@@ -1191,6 +1912,17 @@ Email for sign-in: {self.auth_handler.get_email()}
         start_time = datetime.now()
 
         # Log form fill start
+        logger.info("")
+        logger.info("=" * 80)
+        logger.info(f"[FormFiller] 🚀 STARTING FORM FILL")
+        logger.info(f"[FormFiller]    URL: {url}")
+        logger.info(f"[FormFiller]    User ID: {self.user_id}")
+        logger.info(f"[FormFiller]    Job ID: {self.job_id or 'N/A'}")
+        logger.info(f"[FormFiller]    Browser Mode: {'HEADLESS' if headless else 'VISIBLE'}")
+        logger.info(f"[FormFiller]    Max Steps: {max_steps}")
+        logger.info("=" * 80)
+        logger.info("")
+        
         log_form_event(
             event_type="FORM_START",
             user_id=self.user_id,
@@ -1199,6 +1931,11 @@ Email for sign-in: {self.auth_handler.get_email()}
             model=self.model,
             use_existing_browser=use_existing_browser
         )
+
+        # Log to database
+        if self.db_logger:
+            self.db_logger.set_context(url=url)
+            self.db_logger.log_form_start(url)
 
         # Setup LLM
         llm = ChatGoogle(model=self.model)
@@ -1211,8 +1948,11 @@ Email for sign-in: {self.auth_handler.get_email()}
 
         # Create browser - connect to existing or create new
         # Browser is alias for BrowserSession which accepts cdp_url directly
+        logger.info("-" * 80)
+        logger.info(f"[FormFiller] 🌐 CREATING BROWSER")
         if use_existing_browser:
-            logger.info(f"Connecting to existing Chrome at {cdp_url}")
+            logger.info(f"[FormFiller]    Mode: Connecting to existing Chrome")
+            logger.info(f"[FormFiller]    CDP URL: {cdp_url}")
             browser = Browser(
                 cdp_url=cdp_url,
                 headless=False,  # Existing browser is visible
@@ -1223,8 +1963,9 @@ Email for sign-in: {self.auth_handler.get_email()}
             chrome_user_data_dir = os.path.expanduser(
                 "~/Library/Application Support/Google/Chrome"
             )
-            logger.info(f"Using Chrome profile: {chrome_profile}")
-            logger.info(f"Chrome user data dir: {chrome_user_data_dir}")
+            logger.info(f"[FormFiller]    Mode: Using Chrome profile")
+            logger.info(f"[FormFiller]    Profile: {chrome_profile}")
+            logger.info(f"[FormFiller]    User Data Dir: {chrome_user_data_dir}")
             browser = Browser(
                 headless=False,  # Profile mode must be visible
                 user_data_dir=chrome_user_data_dir,
@@ -1232,28 +1973,51 @@ Email for sign-in: {self.auth_handler.get_email()}
                 keep_alive=True,  # Keep browser open after agent finishes
             )
         else:
+            logger.info(f"[FormFiller]    Mode: New browser instance")
+            logger.info(f"[FormFiller]    Headless: {headless}")
+            if not headless:
+                logger.info(f"[FormFiller]    📺 Browser window will open NOW - watch it!")
             browser = Browser(
                 headless=headless,
             )
+        logger.info("-" * 80)
 
-        # Pre-fetch resume from S3 if resume storage is configured
+        # Pre-fetch resume from local folder or S3 if resume storage is configured
         if self.resume_storage:
             try:
-                logger.info("Pre-fetching resume from S3...")
+                logger.info("-" * 80)
+                logger.info(f"[FormFiller] 📄 CHECKING FOR RESUME")
+                logger.info(f"[FormFiller]    User ID: {self.user_id}")
+                logger.info(f"[FormFiller]    Checking local folder first, then S3...")
                 self._resume_local_path = await self.resume_storage.fetch_resume(self.user_id)
                 if self._resume_local_path:
-                    logger.info(f"Resume fetched to: {self._resume_local_path}")
+                    logger.info(f"[FormFiller] ✅ Resume found: {self._resume_local_path}")
                 else:
-                    logger.info("No resume found in S3 for this user")
+                    logger.info(f"[FormFiller] ⚠️  No resume found for user {self.user_id}")
+                logger.info("-" * 80)
             except Exception as e:
-                logger.warning(f"Failed to pre-fetch resume: {e}")
+                logger.warning(f"[FormFiller] ⚠️  Failed to fetch resume: {e}")
                 self._resume_local_path = None
 
-        # Create step callback for rate limiting (5 second delay between steps)
+        # Create step callback for rate limiting and logging
         import asyncio
         async def step_delay_callback(browser_state, agent_output, step_num):
-            """Add delay between steps to prevent 429 rate limiting"""
-            logger.info(f"[Rate Limit] Waiting 5 seconds before next step (step {step_num + 1})...")
+            """Add delay between steps and log step details"""
+            step_display = step_num + 1
+            logger.info("")
+            logger.info("-" * 80)
+            logger.info(f"[FormFiller] 📝 STEP {step_display}")
+            if agent_output:
+                # Log agent's thought/action for this step
+                if hasattr(agent_output, 'thought') and agent_output.thought:
+                    logger.info(f"[FormFiller]    Thought: {agent_output.thought[:200]}...")
+                if hasattr(agent_output, 'action') and agent_output.action:
+                    logger.info(f"[FormFiller]    Action: {agent_output.action}")
+                if hasattr(agent_output, 'action_input') and agent_output.action_input:
+                    action_input_str = str(agent_output.action_input)[:200]
+                    logger.info(f"[FormFiller]    Input: {action_input_str}...")
+            logger.info(f"[FormFiller]    Waiting 5 seconds before next step...")
+            logger.info("-" * 80)
             await asyncio.sleep(5)
 
         # Build available file paths (for resume uploads)
@@ -1319,7 +2083,38 @@ Email for sign-in: {self.auth_handler.get_email()}
                     await asyncio.sleep(1)
                 print(f"\n▶️  Starting form filling agent...")
 
+            # Auto-accept cookies before starting agent
+            logger.info("")
+            logger.info("-" * 80)
+            logger.info(f"[FormFiller] 🍪 AUTO-ACCEPTING COOKIES")
+            logger.info(f"[FormFiller]    Checking for cookie consent popups...")
+            logger.info("-" * 80)
+
+            try:
+                await self._auto_accept_cookies(browser)
+                logger.info(f"[FormFiller] ✅ Cookie consent handled")
+            except Exception as e:
+                logger.warning(f"[FormFiller] ⚠️  Cookie auto-accept failed (non-critical): {e}")
+
+            logger.info("")
+            logger.info("-" * 80)
+            logger.info(f"[FormFiller] ▶️  STARTING AGENT EXECUTION")
+            logger.info(f"[FormFiller]    Max steps: {max_steps}")
+            logger.info(f"[FormFiller]    Browser is {'headless' if headless else 'VISIBLE - watch the browser window!'}")
+            logger.info(f"[FormFiller]    All agent actions will be logged below...")
+            logger.info("-" * 80)
+            logger.info("")
+
             history = await agent.run(max_steps=max_steps)
+
+            logger.info("")
+            logger.info("-" * 80)
+            logger.info(f"[FormFiller] ✅ AGENT EXECUTION COMPLETED")
+            logger.info(f"[FormFiller]    Total steps executed: {len(history.history)}")
+            logger.info(f"[FormFiller]    Fields filled: {len(self.filled_fields)}")
+            logger.info(f"[FormFiller]    Form submitted: {self.form_submitted}")
+            logger.info("-" * 80)
+            logger.info("")
 
             result["steps"] = len(history.history)
             result["filled_fields"] = self.filled_fields.copy()
@@ -1354,6 +2149,21 @@ Email for sign-in: {self.auth_handler.get_email()}
             result["duration_seconds"] = duration
 
             # Final structured log with all details
+            logger.info("")
+            logger.info("=" * 80)
+            logger.info(f"[FormFiller] 📊 FINAL RESULTS")
+            logger.info(f"[FormFiller]    Status: {final_status}")
+            logger.info(f"[FormFiller]    Duration: {duration:.1f} seconds")
+            logger.info(f"[FormFiller]    Steps: {result['steps']}")
+            logger.info(f"[FormFiller]    Fields filled: {len(self.filled_fields)}")
+            logger.info(f"[FormFiller]    Pages completed: {len(self.pages_completed)}")
+            logger.info(f"[FormFiller]    Form submitted: {self.form_submitted}")
+            logger.info(f"[FormFiller]    Confirmation detected: {confirmation_detected}")
+            if result.get('error'):
+                logger.info(f"[FormFiller]    Error: {result['error']}")
+            logger.info("=" * 80)
+            logger.info("")
+            
             log_form_event(
                 event_type="FORM_COMPLETE",
                 user_id=self.user_id,
@@ -1366,10 +2176,26 @@ Email for sign-in: {self.auth_handler.get_email()}
                 confirmation_detected=confirmation_detected
             )
 
+            # Log completion to database
+            if self.db_logger:
+                self.db_logger.log_form_complete(
+                    success=result["success"],
+                    fields_filled=len(self.filled_fields)
+                )
+
         except Exception as e:
             duration = (datetime.now() - start_time).total_seconds()
             result["error"] = str(e)
             result["duration_seconds"] = duration
+
+            logger.error("")
+            logger.error("=" * 80)
+            logger.error(f"[FormFiller] ❌ FORM FILLING FAILED")
+            logger.error(f"[FormFiller]    Duration: {duration:.1f} seconds")
+            logger.error(f"[FormFiller]    Error: {str(e)}")
+            logger.error("=" * 80)
+            logger.error("")
+            logger.exception(e)
 
             log_form_event(
                 event_type="FORM_COMPLETE",
@@ -1379,6 +2205,14 @@ Email for sign-in: {self.auth_handler.get_email()}
                 error=str(e),
                 duration_seconds=round(duration, 2)
             )
+
+            # Log error to database
+            if self.db_logger:
+                self.db_logger.log_form_complete(
+                    success=False,
+                    fields_filled=len(self.filled_fields),
+                    error=str(e)
+                )
 
         finally:
             # Don't close browser if using existing session

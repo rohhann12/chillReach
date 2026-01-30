@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react"
 import { X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { toast } from "sonner"
 
 export type FieldConfig = {
   key: string
@@ -66,6 +67,7 @@ export function EditSectionModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     onSave(formData)
+    toast.success("Changes saved!", { description: `${title} has been updated` })
     onClose()
   }
 

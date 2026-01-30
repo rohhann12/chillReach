@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { login } from "@/lib/api"
+import { toast } from "sonner"
 
 export default function Login() {
   const router = useRouter()
@@ -25,6 +26,8 @@ export default function Login() {
         email: result.email,
       }))
 
+      toast.success("Welcome back!", { description: "You've been signed in successfully" })
+
       // Check if onboarding is complete
       const onboardingComplete = localStorage.getItem("onboardingComplete")
       if (onboardingComplete === "true") {
@@ -33,7 +36,9 @@ export default function Login() {
         router.push("/onboarding")
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred. Please try again.")
+      const errorMessage = err instanceof Error ? err.message : "An error occurred. Please try again."
+      setError(errorMessage)
+      toast.error("Sign in failed", { description: errorMessage })
     } finally {
       setLoading(false)
     }

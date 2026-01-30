@@ -63,28 +63,28 @@ body {
   font-family: Arial, Helvetica, sans-serif;
 }
 
-/* Make all placeholder text black */
+/* Make all placeholder text gray */
 ::placeholder {
-  color: #000000 !important;
+  color: #9ca3af !important;
   opacity: 1;
 }
 
 ::-webkit-input-placeholder {
-  color: #000000 !important;
+  color: #9ca3af !important;
   opacity: 1;
 }
 
 ::-moz-placeholder {
-  color: #000000 !important;
+  color: #9ca3af !important;
   opacity: 1;
 }
 
 :-ms-input-placeholder {
-  color: #000000 !important;
+  color: #9ca3af !important;
   opacity: 1;
 }
 
 :-moz-placeholder {
-  color: #000000 !important;
+  color: #9ca3af !important;
   opacity: 1;
 }

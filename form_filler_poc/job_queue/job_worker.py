@@ -138,6 +138,7 @@ class JobApplicationWorker:
             # Import here to avoid circular imports
             from form_filler_poc.auto_apply import run_auto_apply_tool
             from form_filler_poc.api import get_memory_store, get_db
+            import json
 
             # Step 1: Get user profile from ChromaDB
             logger.info("-" * 40)
@@ -159,18 +160,47 @@ class JobApplicationWorker:
             for section_name, section_data in user_profile.items():
                 logger.info(f"[Worker]    - {section_name}: {len(section_data)} fields")
             logger.info("-" * 40)
-            
+
             # Step 2: Get job details from database
             logger.info(f"[Worker] Fetching job details for job {job_id}")
             with get_db() as conn:
                 job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-            
+
             if not job:
                 raise Exception(f"Job {job_id} not found in database")
-            
+
             job_dict = dict(job)
             apply_url = job_dict.get('applyUrl')
             company_name = job_dict.get('companyName', 'Unknown')
+            job_title = job_dict.get('title', 'Unknown Position')
+
+            # Step 2.5: Insert/update job in form_filling_jobs table for tracking
+            logger.info(f"[Worker] 📝 Recording job in form_filling_jobs table...")
+            with get_db() as conn:
+                # Check if already exists
+                existing = conn.execute(
+                    "SELECT job_id FROM form_filling_jobs WHERE job_id = ? AND user_id = ?",
+                    (job_id, user_id)
+                ).fetchone()
+
+                if existing:
+                    # Update status to in_progress
+                    conn.execute(
+                        """UPDATE form_filling_jobs
+                           SET status = 'in_progress', started_at = datetime('now')
+                           WHERE job_id = ? AND user_id = ?""",
+                        (job_id, user_id)
+                    )
+                else:
+                    # Insert new record
+                    conn.execute(
+                        """INSERT INTO form_filling_jobs
+                           (job_id, user_id, form_url, company, job_title, status, started_at)
+                           VALUES (?, ?, ?, ?, ?, 'in_progress', datetime('now'))""",
+                        (job_id, user_id, apply_url, company_name, job_title)
+                    )
+                conn.commit()
+            logger.info(f"[Worker] ✅ Job recorded in form_filling_jobs")
             
             if not apply_url:
                 raise Exception("Job has no application URL")
@@ -181,25 +211,66 @@ class JobApplicationWorker:
 
             # Step 3: Call auto-apply tool
             logger.info("-" * 40)
-            logger.info(f"[Worker] 🤖 TOOL CALL: AUTO-APPLY")
+            logger.info(f"[Worker] 🤖 STEP 3: CALLING AUTO-APPLY TOOL")
             logger.info(f"[Worker]    Job ID: {job_id}")
             logger.info(f"[Worker]    User ID: {user_id}")
             logger.info(f"[Worker]    Apply URL: {apply_url}")
-            logger.info(f"[Worker]    Action: Starting browser-use agent for form filling...")
+            logger.info(f"[Worker]    Company: {company_name}")
+            logger.info(f"[Worker]    Action: Starting browser automation (VISIBLE MODE)...")
+            logger.info(f"[Worker]    📺 Browser will open in VISIBLE mode so you can watch!")
+            logger.info("-" * 40)
 
             result = await run_auto_apply_tool(
                 user_id=user_id,
                 job_id=job_id,
                 apply_url=apply_url,
                 user_profile=user_profile,
-                job_details=job_dict
+                job_details=job_dict,
+                headless=False,  # Always use visible mode for monitoring
+                max_steps=100
             )
 
             logger.info(f"[Worker] ✅ TOOL CALL COMPLETED")
             logger.info(f"[Worker]    Result: {result}")
             logger.info("-" * 40)
 
-            # Step 4: Mark as completed in Redis
+            # Step 4: Update form_filling_jobs with results
+            logger.info(f"[Worker] 📝 Updating form_filling_jobs with results...")
+            status = "completed" if result.get('success') else "failed"
+            filled_fields = result.get('filled_fields', [])
+            with get_db() as conn:
+                conn.execute(
+                    """UPDATE form_filling_jobs
+                       SET status = ?,
+                           completed_at = datetime('now'),
+                           confirmation_detected = ?,
+                           fields_filled = ?,
+                           error_message = ?
+                       WHERE job_id = ? AND user_id = ?""",
+                    (
+                        status,
+                        1 if result.get('confirmation_detected') else 0,
+                        json.dumps(filled_fields),
+                        result.get('error'),
+                        job_id,
+                        user_id
+                    )
+                )
+                conn.commit()
+            logger.info(f"[Worker] ✅ form_filling_jobs updated with status={status}")
+
+            # Step 4.5: Update user_selected_jobs to mark as filled
+            with get_db() as conn:
+                conn.execute(
+                    """UPDATE user_selected_jobs
+                       SET is_filled = 1, filled_at = datetime('now')
+                       WHERE job_id = ? AND user_id = ?""",
+                    (job_id, user_id)
+                )
+                conn.commit()
+            logger.info(f"[Worker] ✅ user_selected_jobs marked as filled")
+
+            # Step 5: Mark as completed in Redis
             logger.info(f"[Worker] 📝 Marking job as completed in Redis...")
             await self.redis_queue.mark_completed(user_id, job_id, result)
 
@@ -218,7 +289,24 @@ class JobApplicationWorker:
             logger.error("=" * 60)
             logger.exception(e)
 
-            # Mark as failed (with retry)
+            # Update form_filling_jobs with failure
+            try:
+                from form_filler_poc.api import get_db
+                with get_db() as conn:
+                    conn.execute(
+                        """UPDATE form_filling_jobs
+                           SET status = 'failed',
+                               completed_at = datetime('now'),
+                               error_message = ?
+                           WHERE job_id = ? AND user_id = ?""",
+                        (str(e), job_id, user_id)
+                    )
+                    conn.commit()
+                logger.info(f"[Worker] 📝 form_filling_jobs updated with failed status")
+            except Exception as db_err:
+                logger.error(f"[Worker] Failed to update form_filling_jobs: {db_err}")
+
+            # Mark as failed in Redis (with retry)
             logger.info(f"[Worker] 🔄 Marking job as failed in Redis (will retry)...")
             await self.redis_queue.mark_failed(user_id, job_id, str(e), retry=True)
 
