@@ -10,9 +10,10 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
-  Sparkles
+  Sparkles,
+  ChevronDown
 } from "lucide-react"
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { getJobs, saveSelectedJobs, JobData, updateProfile, saveJob, unsaveJob, getSavedJobIds, getAppliedJobIds } from "@/lib/api"
 import { toast } from "sonner"
 
@@ -44,6 +45,75 @@ const PROFILE_QUESTIONS = [
   }
 ]
 
+interface FilterOption {
+  value: string
+  label: string
+}
+
+interface CheckboxDropdownProps {
+  label: string
+  options: FilterOption[]
+  selected: string[]
+  onChange: (selected: string[]) => void
+}
+
+function CheckboxDropdown({ label, options, selected, onChange }: CheckboxDropdownProps) {
+  const [isOpen, setIsOpen] = useState(false)
+  const dropdownRef = useRef<HTMLDivElement>(null)
+
+  const toggleOption = (value: string) => {
+    const newSelected = selected.includes(value)
+      ? selected.filter(v => v !== value)
+      : [...selected, value]
+    onChange(newSelected)
+  }
+
+  const displayLabel = selected.length === 0 ? label : selected.length === 1 ? options.find(o => o.value === selected[0])?.label : `${selected.length} selected`
+
+  // Close dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setIsOpen(false)
+      }
+    }
+    if (isOpen) {
+      document.addEventListener("mousedown", handleClickOutside)
+      return () => document.removeEventListener("mousedown", handleClickOutside)
+    }
+  }, [isOpen])
+
+  return (
+    <div className="relative flex-1" ref={dropdownRef}>
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full px-4 py-2 bg-gray-50 border border-gray-200 rounded-xl text-gray-700 text-sm focus:outline-none focus:border-[#c5f82a] flex items-center justify-between hover:bg-gray-100 transition-colors"
+      >
+        <span>{displayLabel}</span>
+        <ChevronDown className={`w-4 h-4 transition-transform ${isOpen ? "rotate-180" : ""}`} />
+      </button>
+
+      {isOpen && (
+        <div className="absolute top-full left-0 right-0 mt-2 bg-white border border-gray-200 rounded-xl shadow-lg z-50">
+          <div className="p-3 max-h-64 overflow-y-auto">
+            {options.map((option) => (
+              <label key={option.value} className="flex items-center gap-2 p-2 hover:bg-gray-50 rounded-lg cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selected.includes(option.value)}
+                  onChange={() => toggleOption(option.value)}
+                  className="w-4 h-4 rounded border-gray-300 text-[#c5f82a] focus:ring-[#c5f82a]"
+                />
+                <span className="text-sm text-gray-700">{option.label}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface EnhancedJobCardProps {
   job: JobData
   isSelected: boolean
@@ -68,7 +138,7 @@ function EnhancedJobCard({ job, isSelected, isSaved, onSelect, onClick, onSaveTo
 
   return (
     <div
-      className={`bg-white rounded-2xl p-5 border-2 transition-all hover:shadow-lg cursor-pointer ${
+      className={`bg-white rounded-2xl p-5 border-2 transition-all hover:shadow-lg cursor-pointer overflow-hidden ${
         isSelected ? "border-[#c5f82a] shadow-md" : "border-gray-100 hover:border-gray-200"
       }`}
     >
@@ -77,17 +147,17 @@ function EnhancedJobCard({ job, isSelected, isSaved, onSelect, onClick, onSaveTo
           type="checkbox"
           checked={isSelected}
           onChange={onSelect}
-          className="mt-1 w-5 h-5 rounded border-gray-300 text-[#c5f82a] focus:ring-[#c5f82a]"
+          className="mt-1 w-5 h-5 rounded border-gray-300 text-[#c5f82a] focus:ring-[#c5f82a] shrink-0"
         />
 
-        <div className="flex-1" onClick={onClick}>
-          <div className="flex items-start justify-between mb-3">
-            <div className="flex items-center gap-3">
-              <div className={`w-12 h-12 rounded-xl ${getLogoColor(job.company || "U")} flex items-center justify-center text-white font-bold`}>
+        <div className="flex-1 min-w-0" onClick={onClick}>
+          <div className="flex items-start justify-between mb-3 gap-2">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className={`w-12 h-12 rounded-xl ${getLogoColor(job.company || "U")} flex items-center justify-center text-white font-bold shrink-0`}>
                 {(job.company || "U").charAt(0)}
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="font-semibold text-gray-900 truncate max-w-[280px]" title={job.title}>{job.title}</h3>
+                <h3 className="font-semibold text-gray-900 truncate" title={job.title}>{job.title}</h3>
                 <p className="text-sm text-gray-500 truncate">{job.company || job.companyName || "Unknown"} • {job.location || "Remote"}</p>
               </div>
             </div>
@@ -96,7 +166,7 @@ function EnhancedJobCard({ job, isSelected, isSaved, onSelect, onClick, onSaveTo
                 e.stopPropagation()
                 onSaveToggle()
               }}
-              className={`p-2 rounded-lg transition-colors ${
+              className={`p-2 rounded-lg transition-colors shrink-0 ${
                 isSaved ? "bg-[#c5f82a]/20 hover:bg-[#c5f82a]/30" : "hover:bg-gray-100"
               }`}
               title={isSaved ? "Remove from saved" : "Save job"}
@@ -128,6 +198,17 @@ function EnhancedJobCard({ job, isSelected, isSaved, onSelect, onClick, onSaveTo
   )
 }
 
+const EXPERIENCE_OPTIONS: FilterOption[] = [
+  { value: "0-2", label: "0-2 years (Freshers & Entry-level)" },
+  { value: "2-5", label: "2-5 years" }
+]
+
+const LOCATION_OPTIONS: FilterOption[] = [
+  { value: "remote", label: "Remote" },
+  { value: "onsite", label: "On-site" },
+  { value: "hybrid", label: "Hybrid" }
+]
+
 export default function JobsPage() {
   const [jobs, setJobs] = useState<JobData[]>([])
   const [loading, setLoading] = useState(true)
@@ -141,6 +222,8 @@ export default function JobsPage() {
   const [applyingJobs, setApplyingJobs] = useState(false)
   const [selectedJobForDetail, setSelectedJobForDetail] = useState<JobData | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
+  const [experienceFilters, setExperienceFilters] = useState<string[]>([])
+  const [locationFilters, setLocationFilters] = useState<string[]>([])
 
   // Gamified questions
   const [showQuestion, setShowQuestion] = useState(false)
@@ -211,6 +294,40 @@ export default function JobsPage() {
   useEffect(() => {
     fetchJobs()
   }, [fetchJobs])
+
+  // Client-side filtering for location and experience
+  const filteredJobs = useMemo(() => {
+    return jobs.filter(job => {
+      // Location filter
+      if (locationFilters.length > 0) {
+        const loc = (job.location || "").toLowerCase()
+        const matchesLocation = locationFilters.some(filter => {
+          if (filter === "remote") return loc.includes("remote")
+          if (filter === "onsite") return !loc.includes("remote") && !loc.includes("hybrid")
+          if (filter === "hybrid") return loc.includes("hybrid")
+          return true
+        })
+        if (!matchesLocation) return false
+      }
+
+      // Experience filter (match against job title/description keywords)
+      if (experienceFilters.length > 0) {
+        const title = (job.title || "").toLowerCase()
+        const matchesExperience = experienceFilters.some(filter => {
+          if (filter === "0-2") {
+            return title.includes("intern") || title.includes("junior") || title.includes("entry") || title.includes("fresher") || title.includes("trainee") || title.includes("apprentice") || title.includes("associate")
+          }
+          if (filter === "2-5") {
+            return !title.includes("intern") && !title.includes("junior") && !title.includes("senior") && !title.includes("lead") && !title.includes("principal") && !title.includes("staff") && !title.includes("trainee")
+          }
+          return true
+        })
+        if (!matchesExperience) return false
+      }
+
+      return true
+    })
+  }, [jobs, locationFilters, experienceFilters])
 
   const toggleJobSelection = (jobId: string) => {
     setSelectedJobIds(prev => {
@@ -314,6 +431,12 @@ export default function JobsPage() {
     }
   }
 
+  const clearFilters = () => {
+    setExperienceFilters([])
+    setLocationFilters([])
+    setSearchQuery("")
+  }
+
   const totalPages = Math.ceil(totalJobs / pageSize)
 
   return (
@@ -323,7 +446,7 @@ export default function JobsPage() {
         <div className="flex items-center justify-between mb-6">
           <div>
             <h1 className="text-2xl font-bold text-gray-900">Explore Jobs</h1>
-            <p className="text-gray-500 mt-1">{totalJobs.toLocaleString()} jobs available</p>
+            <p className="text-gray-500 mt-1">{filteredJobs.length !== jobs.length ? `${filteredJobs.length} of ${totalJobs.toLocaleString()}` : totalJobs.toLocaleString()} jobs available</p>
           </div>
 
           {selectedJobIds.size > 0 && (
@@ -340,9 +463,9 @@ export default function JobsPage() {
 
         {/* Search and Filter Bar */}
         <div className="bg-white rounded-2xl p-4 border border-gray-100 mb-6">
-          <div className="flex flex-col md:flex-row gap-4">
+          <div className="flex flex-col gap-4">
             {/* Search Input */}
-            <div className="flex-1 flex items-center gap-3 px-4 py-2 bg-gray-50 rounded-xl">
+            <div className="flex items-center gap-3 px-4 py-2 bg-gray-50 rounded-xl">
               <Search className="w-5 h-5 text-gray-400" />
               <input
                 type="text"
@@ -354,6 +477,24 @@ export default function JobsPage() {
               />
             </div>
 
+            {/* Filters */}
+            <div className="flex flex-col sm:flex-row gap-3">
+              {/* Experience Filter */}
+              <CheckboxDropdown
+                label="All Experience Levels"
+                options={EXPERIENCE_OPTIONS}
+                selected={experienceFilters}
+                onChange={setExperienceFilters}
+              />
+
+              {/* Location Filter */}
+              <CheckboxDropdown
+                label="All Locations"
+                options={LOCATION_OPTIONS}
+                selected={locationFilters}
+                onChange={setLocationFilters}
+              />
+            </div>
           </div>
         </div>
 
@@ -370,10 +511,10 @@ export default function JobsPage() {
               Try again
             </button>
           </div>
-        ) : jobs.length > 0 ? (
+        ) : filteredJobs.length > 0 ? (
           <>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {jobs
+              {filteredJobs
                 .filter(job => !appliedJobIds.has(String(job.id)))
                 .map((job) => (
                 <EnhancedJobCard
@@ -435,6 +576,14 @@ export default function JobsPage() {
         <JobDetailModal
           job={selectedJobForDetail}
           onClose={() => setSelectedJobForDetail(null)}
+          onSave={() => {
+            handleSaveToggle(selectedJobForDetail.id)
+          }}
+          onSelect={() => {
+            toggleJobSelection(selectedJobForDetail.id)
+          }}
+          isSaved={savedJobIds.has(selectedJobForDetail.id)}
+          isSelected={selectedJobIds.has(selectedJobForDetail.id)}
         />
       )}
 

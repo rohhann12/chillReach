@@ -2,12 +2,11 @@
 
 import { AppLayout } from "@/components/app/AppLayout"
 import {
-  CompletedApplicationCard,
   AIDetailsModal,
   CompletedApplicationData,
   ApplicationStatus
 } from "@/components/app/CompletedApplicationCard"
-import { Search, CheckCircle2, XCircle, Clock, X, ChevronDown, ChevronRight, Calendar } from "lucide-react"
+import { Search, CheckCircle2, XCircle, Clock, X, MapPin } from "lucide-react"
 import { useState, useEffect, useMemo } from "react"
 import { updateApplicationStatus, getApplications, ApplicationData } from "@/lib/api"
 import { toast } from "sonner"
@@ -26,89 +25,46 @@ function mapApplicationData(app: ApplicationData): CompletedApplicationData {
   }
 }
 
-interface DateGroupProps {
-  date: string
-  applications: CompletedApplicationData[]
-  isExpanded: boolean
-  onToggle: () => void
-  onViewDetails: (app: CompletedApplicationData) => void
-  onStatusChange: (id: string, status: ApplicationStatus) => void
+function getStatusColor(status: ApplicationStatus) {
+  switch (status) {
+    case "completed":
+      return "bg-green-50 text-green-600"
+    case "failed":
+      return "bg-red-50 text-red-600"
+    case "in_progress":
+      return "bg-blue-50 text-blue-600"
+    default:
+      return "bg-gray-50 text-gray-600"
+  }
 }
 
-function DateGroup({ date, applications, isExpanded, onToggle, onViewDetails, onStatusChange }: DateGroupProps) {
-  const completedCount = applications.filter(a => a.status === "completed").length
-  const failedCount = applications.filter(a => a.status === "failed").length
-  const inProgressCount = applications.filter(a => a.status === "in_progress").length
-
-  return (
-    <div className="mb-3">
-      {/* Date Header */}
-      <button
-        onClick={onToggle}
-        className="w-full flex items-center justify-between p-3 bg-white border border-gray-100 rounded-xl hover:bg-gray-50 transition-colors"
-      >
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 bg-gray-100 rounded-lg flex items-center justify-center">
-            <Calendar className="w-4 h-4 text-gray-600" />
-          </div>
-          <div className="text-left">
-            <h3 className="font-semibold text-gray-900 text-sm">{date}</h3>
-            <p className="text-xs text-gray-500">{applications.length} application{applications.length !== 1 ? "s" : ""}</p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          {/* Status Summary Badges */}
-          <div className="hidden sm:flex items-center gap-1.5">
-            {completedCount > 0 && (
-              <span className="flex items-center gap-1 px-2 py-0.5 bg-green-50 text-green-600 rounded-full text-xs font-medium">
-                <CheckCircle2 className="w-3 h-3" />
-                {completedCount}
-              </span>
-            )}
-            {inProgressCount > 0 && (
-              <span className="flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-600 rounded-full text-xs font-medium">
-                <Clock className="w-3 h-3" />
-                {inProgressCount}
-              </span>
-            )}
-            {failedCount > 0 && (
-              <span className="flex items-center gap-1 px-2 py-0.5 bg-red-50 text-red-600 rounded-full text-xs font-medium">
-                <XCircle className="w-3 h-3" />
-                {failedCount}
-              </span>
-            )}
-          </div>
-
-          {/* Expand/Collapse Icon */}
-          {isExpanded ? (
-            <ChevronDown className="w-5 h-5 text-gray-400" />
-          ) : (
-            <ChevronRight className="w-5 h-5 text-gray-400" />
-          )}
-        </div>
-      </button>
-
-      {/* Applications List */}
-      {isExpanded && (
-        <div className="mt-2 ml-6 border-l-2 border-gray-100 pl-4">
-          <div className="flex flex-col gap-2">
-            {applications.map((application) => (
-              <CompletedApplicationCard
-                key={application.id}
-                application={application}
-                onViewDetails={onViewDetails}
-                onStatusChange={onStatusChange}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  )
+function getStatusIcon(status: ApplicationStatus) {
+  switch (status) {
+    case "completed":
+      return <CheckCircle2 className="w-4 h-4" />
+    case "failed":
+      return <XCircle className="w-4 h-4" />
+    case "in_progress":
+      return <Clock className="w-4 h-4" />
+    default:
+      return null
+  }
 }
 
-function formatDateKey(dateStr: string): string {
+function getStatusLabel(status: ApplicationStatus) {
+  switch (status) {
+    case "completed":
+      return "Completed"
+    case "failed":
+      return "Failed"
+    case "in_progress":
+      return "Pending"
+    default:
+      return status
+  }
+}
+
+function formatDate(dateStr: string): string {
   const date = new Date(dateStr)
   const today = new Date()
   const yesterday = new Date(today)
@@ -124,7 +80,6 @@ function formatDateKey(dateStr: string): string {
     return "Yesterday"
   } else {
     return date.toLocaleDateString("en-US", {
-      weekday: "long",
       month: "short",
       day: "numeric",
       year: date.getFullYear() !== today.getFullYear() ? "numeric" : undefined
@@ -132,17 +87,11 @@ function formatDateKey(dateStr: string): string {
   }
 }
 
-function getDateKey(dateStr: string): string {
-  const date = new Date(dateStr)
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
 export default function ApplicationsPage() {
   const [applications, setApplications] = useState<CompletedApplicationData[]>([])
   const [loading, setLoading] = useState(true)
   const [searchQuery, setSearchQuery] = useState("")
   const [selectedApplication, setSelectedApplication] = useState<CompletedApplicationData | null>(null)
-  const [expandedDates, setExpandedDates] = useState<Set<string>>(new Set())
 
   const handleStatusChange = async (applicationId: string, newStatus: ApplicationStatus) => {
     try {
@@ -165,11 +114,9 @@ export default function ApplicationsPage() {
       try {
         const response = await getApplications(1, 100)
         const mappedApps = response.applications.map(mapApplicationData)
-        setApplications(mappedApps)
-
-        // Expand today's section by default
-        const todayKey = getDateKey(new Date().toISOString())
-        setExpandedDates(new Set([todayKey]))
+        setApplications(mappedApps.sort((a, b) =>
+          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+        ))
       } catch (error) {
         console.error("Failed to fetch applications:", error)
         setApplications([])
@@ -194,50 +141,6 @@ export default function ApplicationsPage() {
     })
   }, [applications, searchQuery])
 
-  // Group applications by date
-  const groupedApplications = useMemo(() => {
-    const groups: Record<string, CompletedApplicationData[]> = {}
-
-    filteredApplications.forEach(app => {
-      const dateKey = getDateKey(app.createdAt || new Date().toISOString())
-      if (!groups[dateKey]) {
-        groups[dateKey] = []
-      }
-      groups[dateKey].push(app)
-    })
-
-    // Sort dates in descending order (most recent first)
-    const sortedDates = Object.keys(groups).sort((a, b) => b.localeCompare(a))
-
-    return sortedDates.map(dateKey => ({
-      dateKey,
-      displayDate: formatDateKey(groups[dateKey][0].createdAt || new Date().toISOString()),
-      applications: groups[dateKey].sort((a, b) =>
-        new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-      )
-    }))
-  }, [filteredApplications])
-
-  const toggleDate = (dateKey: string) => {
-    setExpandedDates(prev => {
-      const next = new Set(prev)
-      if (next.has(dateKey)) {
-        next.delete(dateKey)
-      } else {
-        next.add(dateKey)
-      }
-      return next
-    })
-  }
-
-  const expandAll = () => {
-    setExpandedDates(new Set(groupedApplications.map(g => g.dateKey)))
-  }
-
-  const collapseAll = () => {
-    setExpandedDates(new Set())
-  }
-
   const stats = {
     total: applications.length,
     completed: applications.filter(a => a.status === "completed").length,
@@ -247,55 +150,18 @@ export default function ApplicationsPage() {
 
   return (
     <AppLayout>
-      <div className="max-w-6xl">
+      <div className="w-full h-screen flex flex-col">
         {/* Page Header */}
-        <div className="mb-6">
-          <h1 className="text-2xl font-bold text-gray-900">Applications</h1>
-          <p className="text-gray-500 mt-1">Track your auto-applied job applications</p>
-        </div>
-
-        {/* Stats Cards */}
-        <div className="grid grid-cols-3 gap-4 mb-6">
-          <div className="bg-white rounded-2xl p-4 border border-gray-100">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-gray-100 rounded-xl flex items-center justify-center">
-                <Clock className="w-5 h-5 text-gray-600" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold text-gray-900">{stats.total}</p>
-                <p className="text-xs text-gray-500">Total Applied</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-2xl p-4 border border-gray-100">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-green-50 rounded-xl flex items-center justify-center">
-                <CheckCircle2 className="w-5 h-5 text-green-600" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold text-gray-900">{stats.completed}</p>
-                <p className="text-xs text-gray-500">Completed</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-2xl p-4 border border-gray-100">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-red-50 rounded-xl flex items-center justify-center">
-                <XCircle className="w-5 h-5 text-red-600" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold text-gray-900">{stats.failed}</p>
-                <p className="text-xs text-gray-500">Failed</p>
-              </div>
-            </div>
+        <div className="flex items-center justify-between px-6 py-4 flex-shrink-0">
+          <div>
+            <h1 className="text-2xl font-bold text-gray-900">Applications</h1>
+            <p className="text-gray-500 mt-1">{filteredApplications.length} application{filteredApplications.length !== 1 ? "s" : ""} applied</p>
           </div>
         </div>
 
         {/* Search Bar */}
-        <div className="bg-white rounded-2xl p-4 border border-gray-100 mb-6">
-          <div className="flex items-center gap-3 px-4 py-2 bg-gray-50 rounded-xl">
+        <div className="bg-white p-3 border-b border-gray-100 px-6 flex-shrink-0">
+          <div className="flex items-center gap-3 px-4 py-2 bg-gray-50 rounded-lg">
             <Search className="w-5 h-5 text-gray-400" />
             <input
               type="text"
@@ -312,47 +178,75 @@ export default function ApplicationsPage() {
           </div>
         </div>
 
-        {/* Expand/Collapse Controls */}
-        {groupedApplications.length > 0 && (
-          <div className="flex items-center justify-end mb-6 gap-2">
-            <button
-              onClick={expandAll}
-              className="text-xs text-gray-500 hover:text-gray-700 px-2 py-1"
-            >
-              Expand All
-            </button>
-            <span className="text-gray-300">|</span>
-            <button
-              onClick={collapseAll}
-              className="text-xs text-gray-500 hover:text-gray-700 px-2 py-1"
-            >
-              Collapse All
-            </button>
-          </div>
-        )}
-
-        {/* Applications List Grouped by Date */}
+        {/* Applications Table */}
         {loading ? (
-          <div className="text-center py-12 bg-white rounded-2xl border border-gray-100">
+          <div className="text-center py-12 bg-white flex-1">
             <div className="animate-spin w-8 h-8 border-4 border-[#c5f82a] border-t-transparent rounded-full mx-auto mb-4"></div>
             <p className="text-gray-500">Loading applications...</p>
           </div>
-        ) : groupedApplications.length > 0 ? (
-          <div className="flex flex-col">
-            {groupedApplications.map(({ dateKey, displayDate, applications }) => (
-              <DateGroup
-                key={dateKey}
-                date={displayDate}
-                applications={applications}
-                isExpanded={expandedDates.has(dateKey)}
-                onToggle={() => toggleDate(dateKey)}
-                onViewDetails={setSelectedApplication}
-                onStatusChange={handleStatusChange}
-              />
-            ))}
-          </div>
+        ) : filteredApplications.length > 0 ? (
+          <>
+            <div className="bg-white flex-1 overflow-hidden flex flex-col">
+              {/* Column Headers */}
+              <div className="px-6 py-3 bg-gray-50 border-b border-gray-100 flex items-center gap-4 text-xs font-semibold text-gray-600 uppercase tracking-wider flex-shrink-0 sticky top-0">
+                <div className="w-64 flex-shrink-0">Job Title</div>
+                <div className="w-40 flex-shrink-0">Company</div>
+                <div className="w-32 flex-shrink-0">Location</div>
+                <div className="w-24 flex-shrink-0">Status</div>
+                <div className="w-24 flex-shrink-0">Applied</div>
+              </div>
+
+              {/* Application Rows */}
+              <div className="overflow-x-auto flex-1">
+                <div className="divide-y divide-gray-100 min-w-max">
+                  {filteredApplications.map((app) => (
+                    <div
+                      key={app.id}
+                      className="px-6 py-3 flex items-center gap-4 hover:bg-gray-50 transition-colors cursor-pointer"
+                      onClick={() => setSelectedApplication(app)}
+                    >
+                      <div className="w-64 flex-shrink-0">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setSelectedApplication(app)
+                          }}
+                          className="font-semibold text-gray-900 hover:text-[#c5f82a] transition-colors text-left truncate block text-sm w-full"
+                          title={app.title}
+                        >
+                          {app.title}
+                        </button>
+                      </div>
+
+                      <div className="w-40 flex-shrink-0">
+                        <span className="text-gray-900 text-sm truncate block">{app.company || "Unknown"}</span>
+                      </div>
+
+                      <div className="w-32 flex-shrink-0">
+                        <div className="flex items-center gap-1 text-gray-600 text-sm">
+                          <MapPin className="w-3 h-3 flex-shrink-0" />
+                          <span className="truncate">{app.location || "Remote"}</span>
+                        </div>
+                      </div>
+
+                      <div className="w-24 flex-shrink-0">
+                        <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium w-fit ${getStatusColor(app.status)}`}>
+                          {getStatusIcon(app.status)}
+                          <span>{getStatusLabel(app.status)}</span>
+                        </div>
+                      </div>
+
+                      <div className="w-24 flex-shrink-0">
+                        <span className="text-gray-600 text-sm">{formatDate(app.createdAt || new Date().toISOString())}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </>
         ) : (
-          <div className="text-center py-12 bg-white rounded-2xl border border-gray-100">
+          <div className="text-center py-12 bg-white flex-1 flex flex-col items-center justify-center">
             <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-4">
               <Search className="w-8 h-8 text-gray-400" />
             </div>

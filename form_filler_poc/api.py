@@ -2384,30 +2384,23 @@ async def get_analytics(user: dict = Depends(get_current_user)):
 
 # ============ Dashboard Endpoint ============
 
-# Required fields for profile completion calculation
-REQUIRED_PROFILE_FIELDS = [
-    "first_name",
-    "last_name",
-    "email",
-    "phone",
-    "city",
-    "country",
-    "education",
-    "work_experience",
-    "skills"
-]
+# Profile completion calculation based on required sections only
+# Mirrors the frontend calculation in ui/app/profile/page.tsx
+REQUIRED_PROFILE_SECTIONS = {
+    "personal_details": ["first_name", "last_name", "email", "phone"],
+    "work_experience": ["role", "company"],  # Per entry, minimum 2 fields
+    "education": ["degree", "institution"],  # Per entry, minimum 2 fields
+    "skills": ["list"],  # Must have at least one skill
+}
 
 PROFILE_SUGGESTIONS = {
     "first_name": "Add your first name to personalize your applications.",
     "last_name": "Add your last name for a complete profile.",
     "email": "Add your email so recruiters can reach out with opportunities.",
     "phone": "Add your phone number so recruiters can contact you directly.",
-    "city": "Add your location to get relevant local job recommendations.",
-    "country": "Add your country to find jobs that match your work authorization.",
     "education": "Add your education history to showcase your qualifications.",
     "work_experience": "Add your work experience to highlight your professional background.",
     "skills": "Add your skills to match with the right job opportunities.",
-    "linkedin": "Add your LinkedIn profile to boost your credibility with recruiters.",
 }
 
 
@@ -2444,45 +2437,111 @@ async def get_dashboard(user: dict = Depends(get_current_user)):
         """, (user_id,)).fetchone()["count"]
 
         # ============ Profile Completion ============
+        # Calculate profile completion based on required fields only
+        # This matches the frontend calculation in ui/app/profile/page.tsx
 
-        profile = conn.execute("""
-            SELECT * FROM user_profiles WHERE user_id = ?
+        profile_row = conn.execute("""
+            SELECT first_name, last_name, email, phone, education, work_experience, skills
+            FROM user_profiles WHERE user_id = ?
         """, (user_id,)).fetchone()
 
         missing_fields = []
-        filled_count = 0
+        total_required_fields = 0
+        filled_required_fields = 0
 
-        if profile:
-            for field in REQUIRED_PROFILE_FIELDS:
-                value = profile[field]
-                # Check if field has a meaningful value
-                if value and value not in ('null', '[]', '{}', ''):
-                    # For JSON array fields, check if there's actual content
-                    if field in ('education', 'work_experience', 'skills'):
-                        try:
-                            import json
-                            parsed = json.loads(value) if isinstance(value, str) else value
-                            if parsed and len(parsed) > 0:
-                                filled_count += 1
-                            else:
-                                missing_fields.append(field)
-                        except:
-                            missing_fields.append(field)
-                    else:
-                        filled_count += 1
+        if profile_row:
+            # 1. Personal Details - 4 required fields (first_name, last_name, email, phone)
+            for field in REQUIRED_PROFILE_SECTIONS['personal_details']:
+                total_required_fields += 1
+                value = profile_row[field]
+                if value and str(value).strip():
+                    filled_required_fields += 1
                 else:
                     missing_fields.append(field)
-        else:
-            missing_fields = REQUIRED_PROFILE_FIELDS.copy()
 
-        total_required = len(REQUIRED_PROFILE_FIELDS)
-        percentage = int((filled_count / total_required) * 100) if total_required > 0 else 0
+            # 2. Work Experience - Parse JSON and check entries
+            work_exp_json = profile_row['work_experience']
+            if work_exp_json:
+                try:
+                    work_entries = json.loads(work_exp_json) if isinstance(work_exp_json, str) else work_exp_json
+                    if work_entries and len(work_entries) > 0:
+                        # Count required fields per entry (role and company)
+                        for entry in work_entries:
+                            for field in REQUIRED_PROFILE_SECTIONS['work_experience']:
+                                total_required_fields += 1
+                                value = entry.get(field, '')
+                                if value and str(value).strip():
+                                    filled_required_fields += 1
+                                else:
+                                    missing_fields.append(f'work_experience.{field}')
+                    else:
+                        # Empty array
+                        total_required_fields += 2
+                        missing_fields.append('work_experience')
+                except:
+                    # Failed to parse
+                    total_required_fields += 2
+                    missing_fields.append('work_experience')
+            else:
+                # No work experience at all
+                total_required_fields += 2
+                missing_fields.append('work_experience')
+
+            # 3. Education - Parse JSON and check first entry
+            education_json = profile_row['education']
+            if education_json:
+                try:
+                    edu_entries = json.loads(education_json) if isinstance(education_json, str) else education_json
+                    if edu_entries and len(edu_entries) > 0:
+                        first_edu = edu_entries[0]
+                        for field in REQUIRED_PROFILE_SECTIONS['education']:
+                            total_required_fields += 1
+                            value = first_edu.get(field, '')
+                            if value and str(value).strip():
+                                filled_required_fields += 1
+                            else:
+                                missing_fields.append(f'education.{field}')
+                    else:
+                        # Empty array
+                        total_required_fields += 2
+                        missing_fields.append('education')
+                except:
+                    # Failed to parse
+                    total_required_fields += 2
+                    missing_fields.append('education')
+            else:
+                # No education at all
+                total_required_fields += 2
+                missing_fields.append('education')
+
+            # 4. Skills - Parse JSON and check if has at least one
+            skills_json = profile_row['skills']
+            total_required_fields += 1
+            if skills_json:
+                try:
+                    skill_list = json.loads(skills_json) if isinstance(skills_json, str) else skills_json
+                    if skill_list and len(skill_list) > 0:
+                        filled_required_fields += 1
+                    else:
+                        missing_fields.append('skills')
+                except:
+                    missing_fields.append('skills')
+            else:
+                missing_fields.append('skills')
+        else:
+            # No profile at all
+            missing_fields = ['first_name', 'last_name', 'email', 'phone', 'work_experience', 'education', 'skills']
+            total_required_fields = 4 + 2 + 2 + 1  # personal (4) + work (2) + edu (2) + skills (1) = 9
+            filled_required_fields = 0
+
+        percentage = int((filled_required_fields / total_required_fields) * 100) if total_required_fields > 0 else 0
 
         # Get suggestion for the first missing field
         suggestion = None
         if missing_fields:
             first_missing = missing_fields[0]
-            suggestion = PROFILE_SUGGESTIONS.get(first_missing, f"Complete your {first_missing.replace('_', ' ')} to improve your profile.")
+            base_field = first_missing.split('.')[0]
+            suggestion = PROFILE_SUGGESTIONS.get(base_field, f"Complete your {base_field.replace('_', ' ')} to improve your profile.")
 
         # ============ Recent Applications ============
 

@@ -46,7 +46,9 @@ except ImportError:
 
 # Regex patterns for extracting resume fields
 PATTERNS = {
-    "email": r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
+    # Email: improved pattern that handles underscores, dots, plus signs, and hyphens
+    # Matches: test_user@example.com, john.doe+tag@company.co.uk, user-name@domain.io
+    "email": r"\b[a-zA-Z0-9][a-zA-Z0-9._%+-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,}\b",
     "phone": r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}",
     "linkedin": r"(?:linkedin\.com/in/|linkedin:?\s*)([a-zA-Z0-9_-]+)",
     "github": r"(?:github\.com/|github:?\s*)([a-zA-Z0-9_-]+)",
@@ -183,6 +185,10 @@ class ResumeParser:
             "disclosures": {},
         }
 
+        # Clean text: Remove LaTeX escape characters that break email parsing
+        # Common in LaTeX-generated PDFs where _ is escaped as \_
+        text = self._clean_text(text)
+
         # Extract contact info using regex
         self._extract_contact_info(text, profile)
 
@@ -200,6 +206,23 @@ class ResumeParser:
             self._extract_skills(text, profile)
 
         return profile
+
+    def _clean_text(self, text: str) -> str:
+        """
+        Clean extracted text to fix common parsing issues.
+
+        Removes:
+        - LaTeX escape characters (\_,  \-, etc.) common in LaTeX-generated PDFs
+        - Other escape sequences that break regex patterns
+        """
+        # Remove backslash before common escaped characters
+        # This fixes emails like test\_user@example.com → test_user@example.com
+        cleaned = re.sub(r'\\([_\-\.@#%&])', r'\1', text)
+
+        # Remove other common escape patterns
+        cleaned = re.sub(r'\\\s+', ' ', cleaned)  # Backslash followed by space
+
+        return cleaned
 
     def _extract_contact_info(self, text: str, profile: Dict[str, Any]) -> None:
         """Extract email, phone, LinkedIn, GitHub from text."""

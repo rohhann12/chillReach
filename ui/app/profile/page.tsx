@@ -620,16 +620,11 @@ export default function ProfilePage() {
                   return (
                     <>
                       <div className="flex items-center justify-between mb-6">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 bg-gray-100 rounded-xl flex items-center justify-center">
-                            {section.icon}
-                          </div>
-                          <div>
-                            <h3 className="font-semibold text-gray-900">{section.title}</h3>
-                            <p className="text-sm text-gray-500">
-                              {section.required ? "Required section" : "Optional section"}
-                            </p>
-                          </div>
+                        <div>
+                          <h3 className="font-semibold text-gray-900">{section.title}</h3>
+                          <p className="text-sm text-gray-500">
+                            {section.required ? "Required section" : "Optional section"}
+                          </p>
                         </div>
                         <div className="text-right">
                           <span className={`text-2xl font-bold ${
@@ -750,7 +745,7 @@ export default function ProfilePage() {
                                   value={profileData[field.key] || ""}
                                   onChange={(e) => handleFieldChange(field.key, e.target.value)}
                                   placeholder={field.placeholder}
-                                  className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent placeholder:text-gray-400"
+                                  className="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#c5f82a] focus:border-transparent placeholder:text-gray-400 text-gray-900 bg-white"
                                 />
                               )}
                             </div>

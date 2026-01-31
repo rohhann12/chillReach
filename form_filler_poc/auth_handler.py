@@ -203,13 +203,14 @@ def create_auth_tools(auth_handler: AuthHandler, email_reader=None):
                 # Update state to awaiting OTP
                 auth_handler.credentials.state = AuthState.AWAITING_OTP
 
-                # Fetch OTP from emails
-                otp = await email_reader.find_otp(
+                # Fetch OTP from emails with retry logic (3 attempts with exponential backoff)
+                otp = await email_reader.find_otp_with_retry(
                     user_id=auth_handler.credentials.user_id,
                     sender_contains=sender_contains if sender_contains else None,
                     subject_contains=subject_contains if subject_contains else None,
-                    max_emails=10,
-                    otp_length=otp_length
+                    max_emails=20,
+                    otp_length=otp_length,
+                    max_attempts=3
                 )
 
                 if otp:

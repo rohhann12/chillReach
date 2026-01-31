@@ -1,8 +1,9 @@
 "use client"
 
 import { AppSidebar } from "./AppSidebar"
+import { UserProfile } from "./UserProfile"
 import { useState, useEffect, useRef } from "react"
-import { Bell, Calendar, Globe, FileText } from "lucide-react"
+import { Bell, Calendar, FileText } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { getApplications } from "@/lib/api"
 
@@ -59,16 +60,16 @@ export function AppLayout({ children, rightSidebar }: AppLayoutProps) {
       <div className={`transition-all duration-300 ${sidebarCollapsed ? "ml-20" : "ml-64"}`}>
         {/* Top Bar */}
         <header className="sticky top-0 z-30 bg-[#f8f9fa] border-b border-gray-200">
-          <div className="flex items-center justify-end gap-4 px-6 py-4">
+          <div className="flex items-center justify-end gap-2 px-4 py-2">
             {/* Notification Bell with Dropdown */}
             <div className="relative" ref={notificationRef}>
               <button
                 onClick={() => setShowNotifications(!showNotifications)}
-                className="p-2 rounded-full hover:bg-gray-200 transition-colors relative"
+                className="flex items-center justify-center px-3 py-1.5 bg-white rounded-full border border-gray-200 hover:bg-gray-50 transition-colors relative"
               >
-                <Bell className="w-5 h-5 text-gray-600" />
+                <Bell className="w-3.5 h-3.5 text-gray-600" />
                 {applicationCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white text-xs rounded-full flex items-center justify-center">
+                  <span className="absolute -top-0.5 -right-0.5 w-4 h-4 bg-red-500 text-white text-[10px] rounded-full flex items-center justify-center">
                     {applicationCount > 9 ? "9+" : applicationCount}
                   </span>
                 )}
@@ -82,6 +83,7 @@ export function AppLayout({ children, rightSidebar }: AppLayoutProps) {
                   </div>
                   <button
                     onClick={() => {
+                      setApplicationCount(0)
                       router.push("/applications")
                       setShowNotifications(false)
                     }}
@@ -99,26 +101,23 @@ export function AppLayout({ children, rightSidebar }: AppLayoutProps) {
               )}
             </div>
 
-            <div className="flex items-center gap-2 px-4 py-2 bg-white rounded-full border border-gray-200">
-              <Calendar className="w-4 h-4 text-gray-500" />
-              <span className="text-sm text-gray-700">{today}</span>
+            <div className="flex items-center gap-1 px-3 py-1.5 bg-white rounded-full border border-gray-200 text-xs">
+              <Calendar className="w-3.5 h-3.5 text-gray-500" />
+              <span className="text-gray-700 text-xs">{today}</span>
             </div>
-            <div className="flex items-center gap-2 px-4 py-2 bg-white rounded-full border border-gray-200 cursor-pointer hover:bg-gray-50">
-              <Globe className="w-4 h-4 text-gray-500" />
-              <span className="text-sm text-gray-700">English</span>
-            </div>
+            <UserProfile />
           </div>
         </header>
 
         {/* Page Content */}
-        <div className="flex">
-          <main className={`flex-1 p-6 ${rightSidebar ? "pr-0" : ""}`}>
+        <div className={`flex ${rightSidebar ? "" : "justify-center"}`}>
+          <main className={`flex-1 p-6 ${rightSidebar ? "pr-0" : "max-w-5xl"}`}>
             {children}
           </main>
 
           {/* Right Sidebar */}
           {rightSidebar && (
-            <aside className="w-80 p-6 border-l border-gray-200 bg-white min-h-[calc(100vh-73px)]">
+            <aside className="w-80 p-6 bg-[#f8f9fa] min-h-[calc(100vh-73px)]">
               {rightSidebar}
             </aside>
           )}

@@ -215,7 +215,7 @@ class EmailReaderService:
         user_id: str,
         sender_contains: Optional[str] = None,
         subject_contains: Optional[str] = None,
-        max_emails: int = 5,
+        max_emails: int = 20,
         otp_length: int = 6,
     ) -> Optional[str]:
         """
@@ -227,7 +227,7 @@ class EmailReaderService:
             user_id: The user ID to search emails for
             sender_contains: Filter by sender email containing this string
             subject_contains: Filter by subject containing this string
-            max_emails: Maximum emails to search
+            max_emails: Maximum emails to search (default: 20)
             otp_length: Expected OTP length (default: 6)
 
         Returns:
@@ -242,8 +242,8 @@ class EmailReaderService:
 
         query = " ".join(query_parts) if query_parts else None
 
-        # Only look at recent emails (last 30 minutes)
-        after_date = datetime.utcnow() - timedelta(minutes=30)
+        # Only look at recent emails (last 60 minutes)
+        after_date = datetime.utcnow() - timedelta(minutes=60)
 
         emails = await self.fetch_recent_emails(
             user_id=user_id,
@@ -271,6 +271,66 @@ class EmailReaderService:
                     return otp
 
         logger.info(f"No OTP found in {len(emails)} emails for user {user_id}")
+        return None
+
+    async def find_otp_with_retry(
+        self,
+        user_id: str,
+        sender_contains: Optional[str] = None,
+        subject_contains: Optional[str] = None,
+        max_emails: int = 20,
+        otp_length: int = 6,
+        max_attempts: int = 3,
+    ) -> Optional[str]:
+        """
+        Find an OTP code in recent emails with retry logic and exponential backoff.
+
+        Retries up to max_attempts times with increasing delays (10s, 20s, 30s).
+        This handles cases where email delivery is slightly delayed.
+
+        Args:
+            user_id: The user ID to search emails for
+            sender_contains: Filter by sender email containing this string
+            subject_contains: Filter by subject containing this string
+            max_emails: Maximum emails to search (default: 20)
+            otp_length: Expected OTP length (default: 6)
+            max_attempts: Maximum retry attempts (default: 3)
+
+        Returns:
+            The OTP code if found, None otherwise
+        """
+        import asyncio
+
+        for attempt in range(max_attempts):
+            logger.info(
+                f"🔍 Searching for OTP (attempt {attempt + 1}/{max_attempts}) "
+                f"for user {user_id}"
+            )
+
+            otp = await self.find_otp(
+                user_id=user_id,
+                sender_contains=sender_contains,
+                subject_contains=subject_contains,
+                max_emails=max_emails,
+                otp_length=otp_length,
+            )
+
+            if otp:
+                logger.info(f"✅ OTP found on attempt {attempt + 1}: {otp}")
+                return otp
+
+            # If not found and we have attempts remaining, wait with exponential backoff
+            if attempt < max_attempts - 1:
+                wait_time = (attempt + 1) * 10  # 10s, 20s, 30s
+                logger.info(
+                    f"⏳ OTP not found, waiting {wait_time}s before retry "
+                    f"(attempt {attempt + 1}/{max_attempts})"
+                )
+                await asyncio.sleep(wait_time)
+
+        logger.warning(
+            f"❌ OTP not found after {max_attempts} attempts for user {user_id}"
+        )
         return None
 
     async def find_verification_link(

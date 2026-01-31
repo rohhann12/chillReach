@@ -32,6 +32,7 @@ import json
 import logging
 import sqlite3
 import base64
+import asyncio
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -98,6 +99,9 @@ class GoogleOAuthService:
         self.client_id = client_id or os.getenv("GOOGLE_CLIENT_ID")
         self.client_secret = client_secret or os.getenv("GOOGLE_CLIENT_SECRET")
         self.redirect_uri = redirect_uri or os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:3000/api/auth/google/callback")
+
+        # Per-user locks to prevent concurrent token refresh race conditions
+        self._token_refresh_locks: Dict[str, asyncio.Lock] = {}
 
         if not self.client_id or not self.client_secret:
             logger.warning("=" * 80)
@@ -265,35 +269,50 @@ class GoogleOAuthService:
         """
         Get a valid access token, refreshing if necessary.
 
+        Uses per-user locks to prevent race conditions when multiple concurrent
+        requests trigger token refresh simultaneously.
+
         Args:
             user_id: The user ID to get the token for
 
         Returns:
             A valid access token
         """
-        with get_db() as conn:
-            row = conn.execute(
-                "SELECT access_token, expires_at FROM google_oauth_tokens WHERE user_id = ?",
-                (user_id,)
-            ).fetchone()
+        # Get or create lock for this user
+        if user_id not in self._token_refresh_locks:
+            self._token_refresh_locks[user_id] = asyncio.Lock()
 
-            if not row:
-                raise ValueError(f"No Google OAuth tokens found for user {user_id}")
+        # Acquire lock to prevent concurrent refresh for same user
+        async with self._token_refresh_locks[user_id]:
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT access_token, expires_at FROM google_oauth_tokens WHERE user_id = ?",
+                    (user_id,)
+                ).fetchone()
 
-            access_token = row["access_token"]
-            expires_at_str = row["expires_at"]
+                if not row:
+                    raise ValueError(f"No Google OAuth tokens found for user {user_id}")
 
-            # Check if token is expired or about to expire (5 min buffer)
-            try:
-                expires_at = datetime.fromisoformat(expires_at_str)
-                if datetime.utcnow() >= expires_at - timedelta(minutes=5):
-                    logger.info(f"Access token expired for user {user_id}, refreshing...")
-                    return await self.refresh_access_token(user_id)
-            except Exception as e:
-                logger.warning(f"Could not parse expiry time, refreshing token: {e}")
-                return await self.refresh_access_token(user_id)
+                access_token = row["access_token"]
+                expires_at_str = row["expires_at"]
 
-            return access_token
+                # Check if token is expired or about to expire (5 min buffer)
+                try:
+                    expires_at = datetime.fromisoformat(expires_at_str)
+                    if datetime.utcnow() >= expires_at - timedelta(minutes=5):
+                        logger.info(f"🔒 Acquired lock for token refresh (user {user_id})")
+                        logger.info(f"Access token expired for user {user_id}, refreshing...")
+                        new_token = await self.refresh_access_token(user_id)
+                        logger.info(f"🔓 Released lock after token refresh (user {user_id})")
+                        return new_token
+                except Exception as e:
+                    logger.warning(f"Could not parse expiry time, refreshing token: {e}")
+                    logger.info(f"🔒 Acquired lock for token refresh (user {user_id})")
+                    new_token = await self.refresh_access_token(user_id)
+                    logger.info(f"🔓 Released lock after token refresh (user {user_id})")
+                    return new_token
+
+                return access_token
 
     def _store_tokens(
         self,

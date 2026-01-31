@@ -27,8 +27,8 @@ export function LandingNavigation() {
             <Link href="/jobs" className="text-gray-600 text-sm hover:text-gray-900 transition-colors">
               Find Jobs
             </Link>
-            <Link href="/alerts" className="text-gray-600 text-sm hover:text-gray-900 transition-colors">
-              Job Alerts
+            <Link href="/b2b" className="text-gray-600 text-sm hover:text-gray-900 transition-colors">
+              For Employers
             </Link>
             <Link href="/candidates" className="text-gray-600 text-sm hover:text-gray-900 transition-colors">
               Find Candidates
@@ -38,8 +38,14 @@ export function LandingNavigation() {
             </Link>
           </div>
 
-          {/* Register Button */}
-          <div className="hidden md:block">
+          {/* Auth Buttons */}
+          <div className="hidden md:flex items-center gap-3">
+            <Link
+              href="/login"
+              className="px-6 py-2.5 border border-gray-300 text-gray-900 rounded-full font-medium text-sm hover:bg-gray-50 transition-colors"
+            >
+              Login
+            </Link>
             <Link
               href="/signup"
               className="px-6 py-2.5 bg-[#c5f82a] text-black rounded-full font-medium text-sm hover:bg-[#b5e825] transition-colors"
@@ -64,15 +70,23 @@ export function LandingNavigation() {
             <div className="flex flex-col gap-4">
               <Link href="/" className="text-gray-900 font-medium text-sm">Home</Link>
               <Link href="/jobs" className="text-gray-600 text-sm">Find Jobs</Link>
-              <Link href="/alerts" className="text-gray-600 text-sm">Job Alerts</Link>
+              <Link href="/b2b" className="text-gray-600 text-sm">For Employers</Link>
               <Link href="/candidates" className="text-gray-600 text-sm">Find Candidates</Link>
               <Link href="/advice" className="text-gray-600 text-sm">Career Advice</Link>
-              <Link
-                href="/signup"
-                className="w-full text-center px-6 py-2.5 bg-[#c5f82a] text-black rounded-full font-medium text-sm"
-              >
-                Register Now
-              </Link>
+              <div className="flex flex-col gap-2 pt-2">
+                <Link
+                  href="/login"
+                  className="w-full text-center px-6 py-2.5 border border-gray-300 text-gray-900 rounded-full font-medium text-sm hover:bg-gray-50 transition-colors"
+                >
+                  Login
+                </Link>
+                <Link
+                  href="/signup"
+                  className="w-full text-center px-6 py-2.5 bg-[#c5f82a] text-black rounded-full font-medium text-sm"
+                >
+                  Register Now
+                </Link>
+              </div>
             </div>
           </div>
         )}

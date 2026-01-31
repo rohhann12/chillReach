@@ -118,9 +118,6 @@ export default function ColdEmailsPage() {
         {/* Header */}
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-600 flex items-center justify-center">
-              <Mail className="w-6 h-6 text-white" />
-            </div>
             <div>
               <h1 className="text-2xl font-bold text-gray-900">Cold Emails</h1>
               <p className="text-gray-500">Send personalized outreach to startup founders</p>
@@ -130,15 +127,9 @@ export default function ColdEmailsPage() {
 
         {/* Stats Card */}
         <div className="bg-white rounded-xl border border-gray-200 p-6 mb-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500 mb-1">Number of Emails Sent</p>
-              <p className="text-3xl font-bold text-gray-900">{emailsSent}</p>
-            </div>
-            <div className="text-right">
-              <p className="text-sm text-gray-500 mb-1">Available Founders</p>
-              <p className="text-3xl font-bold text-gray-900">{founders.length}</p>
-            </div>
+          <div>
+            <p className="text-sm text-gray-500 mb-1">Number of Emails Sent</p>
+            <p className="text-3xl font-bold text-gray-900">{emailsSent}</p>
           </div>
         </div>
 

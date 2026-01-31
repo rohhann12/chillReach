@@ -6,10 +6,12 @@ interface ApplicationCardProps {
   location: string
   type: string
   experience: string
-  status: "Applied" | "Interview" | "Screening" | "Assessment" | "Offering" | "Rejected"
+  status: "Applied" | "Interview" | "Screening" | "Assessment" | "Offering" | "Rejected" | "Pending" | "Failed"
   timeAgo: string
   logo?: string
   logoColor?: string
+  error?: string
+  onErrorClick?: () => void
 }
 
 export function ApplicationCard({
@@ -21,7 +23,9 @@ export function ApplicationCard({
   status,
   timeAgo,
   logo,
-  logoColor = "bg-gradient-to-br from-purple-500 to-pink-500"
+  logoColor = "bg-gradient-to-br from-purple-500 to-pink-500",
+  error,
+  onErrorClick
 }: ApplicationCardProps) {
   const getStatusColor = (s: string) => {
     switch (s) {
@@ -37,9 +41,18 @@ export function ApplicationCard({
         return "text-emerald-600 bg-emerald-50"
       case "Rejected":
         return "text-red-600 bg-red-50"
+      case "Pending":
+        return "text-yellow-600 bg-yellow-50"
+      case "Failed":
+        return "text-red-600 bg-red-50"
       default:
         return "text-gray-600 bg-gray-50"
     }
+  }
+
+  const truncateError = (errorText: string, maxLength: number = 40) => {
+    if (errorText.length <= maxLength) return errorText
+    return errorText.substring(0, maxLength) + "..."
   }
 
   return (
@@ -65,6 +78,19 @@ export function ApplicationCard({
           {experience}
         </span>
       </div>
+
+      {status === "Failed" && error ? (
+        <div className="mb-3">
+          <button
+            onClick={onErrorClick}
+            className="w-full text-left p-3 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors"
+          >
+            <p className="text-xs font-medium text-red-900 mb-1">Error:</p>
+            <p className="text-xs text-red-700 truncate">{truncateError(error)}</p>
+            <p className="text-xs text-red-600 mt-1 font-medium">Click to view full details</p>
+          </button>
+        </div>
+      ) : null}
 
       <div className="flex items-center justify-between">
         <span className={`px-3 py-1 rounded-full text-xs font-medium ${getStatusColor(status)}`}>

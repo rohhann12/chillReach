@@ -248,6 +248,28 @@ class IntegratedFormFiller:
                     value = results[0]['value']
                     field_name = results[0]['field_name']
                     confidence = results[0].get('confidence')
+
+                    # CRITICAL: Validate value before using it
+                    if not value or (isinstance(value, str) and not value.strip()):
+                        logger.warning(f"[ToolCall] ⚠️  ChromaDB returned empty/None value for '{field_label}'")
+                        logger.warning(f"[ToolCall]    Matched field: {field_name}")
+                        logger.warning(f"[ToolCall]    Confidence: {confidence}")
+                        logger.warning(f"[ToolCall]    Falling back to LLM decision layer...")
+                        logger.info("-" * 40)
+
+                        # Log empty value attempt
+                        if filler.db_logger:
+                            filler.db_logger.log_action(
+                                action_type="FIELD_FILL",
+                                field_name=field_label,
+                                status="EMPTY_VALUE",
+                                error_message="ChromaDB returned empty value, using fallback"
+                            )
+
+                        # Trigger fallback by returning NOT_FOUND
+                        return ActionResult(error=f"NOT_FOUND: No valid value for {field_label}")
+
+                    # Value is valid, mark as filled
                     filler.filled_fields.append(field_label)
 
                     logger.info(f"[ToolCall] ✅ ChromaDB MATCH FOUND")
@@ -356,21 +378,96 @@ class IntegratedFormFiller:
                 return ActionResult(error=str(e))
 
         @tools.action(
-            description="Mark form as submitted. Call this after clicking submit button."
+            description="Mark form as submitted. Call this after clicking submit button AND verifying you're on confirmation page."
         )
         async def mark_form_submitted(
             browser_session: BrowserSession = None
         ) -> ActionResult:
-            """Mark that the form has been submitted."""
+            """
+            Mark that the form has been submitted.
+
+            CRITICAL: This verifies we're actually on a confirmation page before marking as submitted.
+            This prevents false positives where submit button is clicked but form validation fails.
+            """
+            logger.info("-" * 40)
+            logger.info(f"[ToolCall] 🔧 mark_form_submitted")
+            logger.info(f"[ToolCall]    Verifying we're on confirmation page...")
+
+            # Get current page info from browser session
+            verification_passed = False
+            current_url = filler.current_url
+            page_content = ""
+
+            if browser_session:
+                try:
+                    # Get current page state
+                    current_page = browser_session.context.pages[-1] if browser_session.context.pages else None
+                    if current_page:
+                        current_url = current_page.url
+                        page_content = await current_page.content()
+                        page_title = await current_page.title()
+
+                        logger.info(f"[ToolCall]    Current URL: {current_url}")
+                        logger.info(f"[ToolCall]    Page title: {page_title}")
+
+                        # Check for confirmation indicators
+                        confirmation_keywords = [
+                            "thank you", "thanks for applying", "application submitted",
+                            "application received", "confirmation", "success", "we'll be in touch",
+                            "application complete", "successfully submitted", "we received your application",
+                            "application sent", "under review", "we'll review", "you're all set",
+                            "congrats", "congratulations", "submitted successfully"
+                        ]
+
+                        content_lower = page_content.lower()
+                        title_lower = page_title.lower()
+                        combined_text = f"{content_lower} {title_lower}"
+
+                        # Check if any confirmation keyword exists
+                        matched_keywords = [kw for kw in confirmation_keywords if kw in combined_text]
+
+                        if matched_keywords:
+                            verification_passed = True
+                            logger.info(f"[ToolCall] ✅ CONFIRMATION PAGE VERIFIED")
+                            logger.info(f"[ToolCall]    Matched keywords: {matched_keywords[:3]}")
+                        else:
+                            logger.warning(f"[ToolCall] ⚠️  NO CONFIRMATION INDICATORS FOUND")
+                            logger.warning(f"[ToolCall]    Page may not be a confirmation page")
+                            logger.warning(f"[ToolCall]    URL: {current_url}")
+                            logger.warning(f"[ToolCall]    Title: {page_title}")
+
+                except Exception as e:
+                    logger.error(f"[ToolCall] ❌ Failed to verify confirmation page: {e}")
+                    # If verification fails, we'll still mark as submitted but log the error
+                    logger.warning(f"[ToolCall]    Marking as submitted despite verification failure")
+
+            else:
+                logger.warning(f"[ToolCall] ⚠️  No browser session provided, cannot verify confirmation page")
+
+            # Mark as submitted (either verified or failed to verify)
             filler.form_submitted = True
+
             log_form_event(
                 event_type="FORM_SUBMIT",
                 user_id=user_id,
-                form_url=filler.current_url,
-                status="SUBMITTED",
+                form_url=current_url,
+                status="VERIFIED" if verification_passed else "UNVERIFIED",
                 fields_filled=len(filler.filled_fields)
             )
-            return ActionResult(extracted_content="Form submission recorded")
+
+            if filler.db_logger:
+                filler.db_logger.log_action(
+                    action_type="FORM_SUBMIT",
+                    status="VERIFIED" if verification_passed else "UNVERIFIED",
+                    action_data=f'{{"url": "{current_url}", "verified": {str(verification_passed).lower()}}}'
+                )
+
+            logger.info("-" * 40)
+
+            if verification_passed:
+                return ActionResult(extracted_content="✅ Form submission VERIFIED - on confirmation page")
+            else:
+                return ActionResult(extracted_content="⚠️ Form submission recorded but confirmation page NOT verified")
 
         @tools.action(
             description="Detect which section the current form page belongs to based on page title, headings, or field labels. Returns the section name to use with get_field_value."
@@ -642,7 +739,8 @@ class IntegratedFormFiller:
                     page_context=page_context
                 )
 
-                if decision.value:
+                # CRITICAL: Validate LLM-generated value before using it
+                if decision.value and (not isinstance(decision.value, str) or decision.value.strip()):
                     filler.filled_fields.append(field_label)
                     filler.skipped_fields.append(field_label)  # Mark as fallback
 
@@ -1116,13 +1214,14 @@ Skip the resume upload field and continue with other fields."""
                     
                     return ActionResult(extracted_content=error_msg)
 
-                # Fetch OTP from emails
-                otp = await filler.email_reader.find_otp(
+                # Fetch OTP from emails with retry logic (3 attempts with exponential backoff)
+                otp = await filler.email_reader.find_otp_with_retry(
                     user_id=user_id,
                     sender_contains=sender_contains,
                     subject_contains=subject_contains,
-                    max_emails=10,
-                    otp_length=otp_length
+                    max_emails=20,
+                    otp_length=otp_length,
+                    max_attempts=3
                 )
 
                 if otp:

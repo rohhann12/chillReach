@@ -27,7 +27,7 @@ export function HeroSection() {
 
           {/* Subheading */}
           <p className="text-gray-500 text-lg mb-10">
-            1,80,570 jobs listed here! Your dream jobs is waiting.
+            1,80,570 jobs listed here! Your dream job is waiting.
           </p>
 
           {/* Search Bar */}
