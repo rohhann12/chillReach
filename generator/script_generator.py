@@ -54,7 +54,8 @@ async def _run_browser_agent(sample_url: str) -> dict:
         api_key=settings.anthropic_api_key,
     )
 
-    browser = Browser()
+    # headless=False so you can watch the agent work and intervene if needed
+    browser = Browser(headless=False)
 
     agent = Agent(
         task=(
